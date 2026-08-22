@@ -23,13 +23,24 @@ Connect the two boards directly:
 
 | C3 pin (Kconfig-configurable, default) | WROOM-32D pin |
 |---|---|
-| TX - GPIO4 | RX - see `../ESP32/README.md` (UART2: GPIO26) |
-| RX - GPIO5 | TX - see `../ESP32/README.md` (UART2: GPIO19) |
+| TX - GPIO9 | RX - see `../ESP32/README.md` (UART2: GPIO26) |
+| RX - GPIO7 | TX - see `../ESP32/README.md` (UART2: GPIO19) |
 | GND | GND |
 
 Use UART2 on the WROOM-32D side (GPIO19/26), not the default UART0 pins - those are usually shared with the onboard USB-serial bridge used for flashing/logs, and you don't want this link fighting with that. You'll need to change `UART_NUM`/`UART_TXD_PIN`/`UART_RXD_PIN` in `../ESP32/source/firmware/main/main.c` accordingly.
 
-**On a sealed board like the Xteink X4**, the USB port only exposes USB-Serial/JTAG (for flashing), not a raw UART header - you'll need to find two free, actually-broken-out GPIOs (solder pads, a debug header, or an unused button/expansion pin) and reassign the C3-side pins via `idf.py menuconfig` (or by editing `sdkconfig` after `set-target`) to match. The [Adafruit CircuitPython-on-the-X4 pinout guide](https://learn.adafruit.com/circuitpython-on-the-xteink-x4-ereader/pinouts) is a good starting reference for what's actually accessible on that board.
+**On the Xteink X4 specifically, the pin budget is tight.** Cross-checking a working community sample ([CidVonHighwind/xteink-x4-sample](https://github.com/CidVonHighwind/xteink-x4-sample)) against a reverse-engineered schematic ([sunwoods/Xteink-X4](https://github.com/sunwoods/Xteink-X4)) gives this accounting:
+
+| Pins | Used for |
+|---|---|
+| GPIO4, 5, 6, 8, 10, 21 | e-paper display (DC, RST, BUSY, SCLK, MOSI, CS) |
+| GPIO0, 1, 2, 3 | battery ADC, buttons (power + two resistor-ladder groups) |
+| GPIO7, 12 | SD card (MISO, CS - shares SCLK/MOSI with the display) |
+| GPIO18, 19 | native USB (flashing/console) |
+
+That leaves **GPIO9 as the only clearly-unclaimed pin** - and it's the boot-mode strapping pin. The defaults above use it as TX only (an output the C3 itself drives after boot completes, which is boot-safe since the chip's internal pull-up holds it in the "normal boot" state during the strapping-sample window before your code runs) paired with GPIO7 for RX, which means **giving up the SD card slot** to make this link work. If you don't use the SD card, this is a reasonable trade; if you do, you'll need to find a different pair of pins (or a different physical connection point) and update both `UARTBRIDGE_UART_TX_PIN`/`UARTBRIDGE_UART_RX_PIN` via `idf.py menuconfig`. Either way, confirm the board still boots normally with the wire connected before relying on it - I haven't been able to test this on real hardware.
+
+**On a different sealed board**, the USB port typically only exposes USB-Serial/JTAG (for flashing), not a raw UART header - you'll need to find two free, actually-broken-out GPIOs (solder pads, a debug header, or an unused button/expansion pin) and reassign the C3-side pins to match.
 
 ## Building
 

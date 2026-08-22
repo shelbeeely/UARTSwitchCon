@@ -29,14 +29,29 @@ menu "UARTSwitchCon Bridge Configuration"
 
     config UARTBRIDGE_UART_TX_PIN
         int "UART TX GPIO (to WROOM-32D RX)"
-        default 4
+        default 9
         help
             Change this to whatever GPIO is actually broken out/accessible
-            on your board. On a sealed device (e.g. an e-reader board) this
-            usually means identifying a solder pad or debug header first.
+            on your board. Defaults assume an Xteink X4: GPIO4-6/8/10/21 are
+            taken by the e-paper display, GPIO0-3 by buttons/battery,
+            GPIO12 by the SD card, GPIO18/19 by USB - GPIO9 is the only
+            clearly-free pin left, and it's the boot-strapping pin. Used
+            here as an output (C3-driven), which is boot-safe: the chip's
+            own internal pull-up holds it in the "normal boot" state before
+            your code takes over the pin. Still worth confirming the board
+            boots normally with it wired up before relying on this. On a
+            different sealed device, identify a solder pad or debug header
+            for two genuinely free GPIOs instead.
 
     config UARTBRIDGE_UART_RX_PIN
         int "UART RX GPIO (from WROOM-32D TX)"
-        default 5
+        default 7
+        help
+            Default assumes an Xteink X4 and reuses the SD card's MISO pin
+            (GPIO7) - there's no other free pin once the display, buttons,
+            battery, and USB are accounted for. This means the SD card slot
+            won't work at the same time as this UART link. If you don't
+            need the SD card, this is fine as-is; otherwise free up a
+            different pair of pins and change both TX and RX to match.
 
 endmenu
