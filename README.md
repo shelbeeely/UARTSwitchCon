@@ -12,6 +12,7 @@ This gives users an easy to use UART interface to automate/control their Nintend
 The ESP32 can act as a Left or Right Joy-Con, or a Pro Controller. (Wireless only)
 
 - Left Joy-Con is the recommended usage, as it has the least amount of fiddlyness.
+- Requires an **original ESP32** (e.g. ESP32-WROOM-32D) - it emulates the controller over Bluetooth Classic HID, which only that chip's radio supports. ESP32-S3/C3/C6/H2 boards (including the ESP32-C3-based Xteink X4) are BLE-only and cannot run this firmware; see [ESP32/README.md](ESP32/README.md#supported-hardware) for details.
 
 A compatible USB-enabled AVR (Arduino Micro/ATMega32u4, ATMega16u2 (HoodLoader2? :3)) can act as a "HORIPAD S", which in turn acts like a Wired Pro Controller. (Wired only)
 
