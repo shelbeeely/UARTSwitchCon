@@ -8,6 +8,8 @@ This firmware emulates a Joy-Con/Pro Controller over **Bluetooth Classic (BR/EDR
 
 **ESP32-S3, ESP32-C3, ESP32-C6, and ESP32-H2 cannot run this firmware, on any board.** Their radios are BLE-only (Bluetooth Low Energy) - there is no Classic BT hardware to fall back to, so this isn't fixable in software. This applies to any board built around those chips, including the ESP32-C3-based Xteink X4. (Third-party projects like [MissionControl](https://github.com/ndeadly/MissionControl) let a *jailbroken* Switch accept non-Nintendo controllers, but as of this writing its BLE controller support is alpha/unstable and undocumented, and it doesn't change what these radios can transmit - it runs on the console, not the peripheral.)
 
+If you want to drive this from a BLE-only board anyway, pair it with a WROOM-32D over a wired UART link instead of trying to make it do Bluetooth itself - see [../ESP32-C3-Bridge](../ESP32-C3-Bridge/) for a ready-made Wi-Fi-to-UART bridge that does exactly that.
+
 Recommended UART Pins:
 
 - Breakout board's USB-UART bridge

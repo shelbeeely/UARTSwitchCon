@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>UARTSwitchCon Bridge</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+  body {
+    margin: 0; min-height: 100vh; background: #14161a; color: #eee;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 10px;
+    touch-action: none;
+  }
+  h1 { font-size: 15px; font-weight: 600; margin: 4px 0; color: #9aa; }
+  #status { font-size: 12px; color: #888; margin-bottom: 4px; }
+  #status.ok { color: #6c6; }
+  #status.bad { color: #d55; }
+  .row { display: flex; justify-content: space-between; align-items: center; width: 100%; max-width: 520px; gap: 16px; }
+  .pad, .abxy {
+    position: relative; width: 132px; height: 132px;
+  }
+  .dbtn, .fbtn {
+    position: absolute; width: 44px; height: 44px; border-radius: 10px;
+    background: #2a2e35; border: 1px solid #3a3f47; color: #ddd;
+    font-size: 16px; display: flex; align-items: center; justify-content: center;
+  }
+  .dbtn:active, .fbtn:active, .small:active, .stick:active { background: #4a90d9; }
+  .dbtn.u { top: 0; left: 44px; } .dbtn.d { top: 88px; left: 44px; }
+  .dbtn.l { top: 44px; left: 0; } .dbtn.r { top: 44px; left: 88px; }
+  .fbtn.x { top: 0; left: 44px; } .fbtn.b { top: 88px; left: 44px; }
+  .fbtn.y { top: 44px; left: 0; } .fbtn.a { top: 44px; left: 88px; }
+  .stickWrap { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .stickBase {
+    width: 130px; height: 130px; border-radius: 50%; background: #20242b;
+    border: 1px solid #3a3f47; position: relative; touch-action: none;
+  }
+  .stickNub {
+    width: 52px; height: 52px; border-radius: 50%; background: #4a90d9;
+    position: absolute; top: 39px; left: 39px; pointer-events: none;
+  }
+  .midRow { display: flex; gap: 10px; align-items: center; }
+  .small {
+    width: 52px; height: 34px; border-radius: 8px; background: #2a2e35;
+    border: 1px solid #3a3f47; color: #ddd; font-size: 12px;
+  }
+  .shoulders { display: flex; justify-content: space-between; width: 100%; max-width: 520px; }
+  .shoulder {
+    width: 100px; height: 40px; border-radius: 8px; background: #2a2e35;
+    border: 1px solid #3a3f47; color: #ddd; font-size: 14px;
+  }
+</style>
+</head>
+<body>
+  <h1>UARTSwitchCon Bridge</h1>
+  <div id="status">connecting...</div>
+
+  <div class="shoulders">
+    <button class="shoulder" data-btn="L">L</button>
+    <button class="shoulder" data-btn="R">R</button>
+  </div>
+
+  <div class="row">
+    <div class="pad">
+      <button class="dbtn u" data-dpad="U">&#9650;</button>
+      <button class="dbtn d" data-dpad="D">&#9660;</button>
+      <button class="dbtn l" data-dpad="L">&#9664;</button>
+      <button class="dbtn r" data-dpad="R">&#9654;</button>
+    </div>
+    <div class="abxy">
+      <button class="fbtn x" data-btn="X">X</button>
+      <button class="fbtn b" data-btn="B">B</button>
+      <button class="fbtn y" data-btn="Y">Y</button>
+      <button class="fbtn a" data-btn="A">A</button>
+    </div>
+  </div>
+
+  <div class="stickWrap">
+    <div class="stickBase" id="stickBase"><div class="stickNub" id="stickNub"></div></div>
+    <div>Left Stick</div>
+  </div>
+
+  <div class="midRow">
+    <button class="small" data-btn="MINUS">-</button>
+    <button class="small" data-btn="CAPTURE">&#128247;</button>
+    <button class="small" data-btn="HOME">&#8962;</button>
+    <button class="small" data-btn="PLUS">+</button>
+  </div>
+  <div class="midRow">
+    <button class="small" data-btn="LCLICK">L3</button>
+    <button class="small" data-btn="RCLICK">R3</button>
+  </div>
+
+<script>
+// Bit values must match main.c / AVR/source/firmware/utils/client.py
+const BTN = {
+  Y: 0x0001, B: 0x0002, A: 0x0004, X: 0x0008,
+  L: 0x0010, R: 0x0020, ZL: 0x0040, ZR: 0x0080,
+  MINUS: 0x0100, PLUS: 0x0200, LCLICK: 0x0400, RCLICK: 0x0800,
+  HOME: 0x1000, CAPTURE: 0x2000, SL: 0x4000, SR: 0x8000,
+};
+const DPAD = { CENTER: 8, U: 0, UR: 1, R: 2, DR: 3, D: 4, DL: 5, L: 6, UL: 7 };
+
+let buttons = 0;
+let dpadDown = { U: false, R: false, D: false, L: false };
+let lx = 128, ly = 128;
+
+function dpadValue() {
+  const { U, R, D, L } = dpadDown;
+  if (U && R) return DPAD.UR;
+  if (D && R) return DPAD.DR;
+  if (D && L) return DPAD.DL;
+  if (U && L) return DPAD.UL;
+  if (U) return DPAD.U;
+  if (R) return DPAD.R;
+  if (D) return DPAD.D;
+  if (L) return DPAD.L;
+  return DPAD.CENTER;
+}
+
+function bindHold(el, onDown, onUp) {
+  const down = (e) => { e.preventDefault(); onDown(); };
+  const up = (e) => { e.preventDefault(); onUp(); };
+  el.addEventListener('pointerdown', down);
+  el.addEventListener('pointerup', up);
+  el.addEventListener('pointercancel', up);
+  el.addEventListener('pointerleave', up);
+}
+
+document.querySelectorAll('[data-btn]').forEach((el) => {
+  const bit = BTN[el.dataset.btn];
+  bindHold(el, () => { buttons |= bit; }, () => { buttons &= ~bit; });
+});
+
+document.querySelectorAll('[data-dpad]').forEach((el) => {
+  const dir = el.dataset.dpad;
+  bindHold(el, () => { dpadDown[dir] = true; }, () => { dpadDown[dir] = false; });
+});
+
+// Virtual analog stick
+const stickBase = document.getElementById('stickBase');
+const stickNub = document.getElementById('stickNub');
+let stickActive = false;
+const STICK_R = 65 - 26; // base radius minus nub radius, in px
+
+function updateStick(clientX, clientY) {
+  const rect = stickBase.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  let dx = clientX - cx;
+  let dy = clientY - cy;
+  const dist = Math.hypot(dx, dy);
+  if (dist > STICK_R) { dx = (dx / dist) * STICK_R; dy = (dy / dist) * STICK_R; }
+  stickNub.style.left = (39 + dx) + 'px';
+  stickNub.style.top = (39 + dy) + 'px';
+  // Map [-STICK_R, STICK_R] -> [0, 255], Y inverted (up = higher byte value)
+  lx = Math.round(((dx / STICK_R) + 1) * 127.5);
+  ly = Math.round(((-dy / STICK_R) + 1) * 127.5);
+  lx = Math.max(0, Math.min(255, lx));
+  ly = Math.max(0, Math.min(255, ly));
+}
+
+function resetStick() {
+  stickActive = false;
+  stickNub.style.left = '39px';
+  stickNub.style.top = '39px';
+  lx = 128; ly = 128;
+}
+
+stickBase.addEventListener('pointerdown', (e) => { stickActive = true; updateStick(e.clientX, e.clientY); });
+window.addEventListener('pointermove', (e) => { if (stickActive) updateStick(e.clientX, e.clientY); });
+window.addEventListener('pointerup', () => { if (stickActive) resetStick(); });
+window.addEventListener('pointercancel', () => { if (stickActive) resetStick(); });
+
+// Continuously push current state to the C3, which relays it over UART.
+const statusEl = document.getElementById('status');
+let failCount = 0;
+
+async function sendState() {
+  const body = JSON.stringify({ buttons, dpad: dpadValue(), lx, ly });
+  try {
+    const resp = await fetch('/input', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+    if (resp.ok) {
+      failCount = 0;
+      statusEl.textContent = 'linked';
+      statusEl.className = 'ok';
+    } else {
+      throw new Error('http ' + resp.status);
+    }
+  } catch (e) {
+    failCount++;
+    statusEl.textContent = failCount > 3 ? 'lost connection to bridge' : 'sending...';
+    statusEl.className = 'bad';
+  }
+}
+
+setInterval(sendState, 50);
+</script>
+</body>
+</html>

@@ -1,0 +1,42 @@
+menu "UARTSwitchCon Bridge Configuration"
+
+    config UARTBRIDGE_WIFI_SSID
+        string "Wi-Fi SSID"
+        default "myssid"
+        help
+            SSID (network name) of the Wi-Fi network the bridge should join.
+
+    config UARTBRIDGE_WIFI_PASSWORD
+        string "Wi-Fi Password"
+        default "mypassword"
+        help
+            Password for the Wi-Fi network above. Leave blank for an open network.
+
+    config UARTBRIDGE_WIFI_MAXIMUM_RETRY
+        int "Max Wi-Fi connect retries"
+        default 10
+        help
+            Number of connection attempts before the bridge gives up and reboots.
+
+    config UARTBRIDGE_UART_PORT_NUM
+        int "UART port number to the WROOM-32D"
+        range 0 1
+        default 1
+        help
+            Which of the C3's hardware UART controllers to use for the link
+            to the ESP32-WROOM-32D. UART1 is usually the safest default since
+            UART0 is commonly tied to the console/USB-Serial-JTOG.
+
+    config UARTBRIDGE_UART_TX_PIN
+        int "UART TX GPIO (to WROOM-32D RX)"
+        default 4
+        help
+            Change this to whatever GPIO is actually broken out/accessible
+            on your board. On a sealed device (e.g. an e-reader board) this
+            usually means identifying a solder pad or debug header first.
+
+    config UARTBRIDGE_UART_RX_PIN
+        int "UART RX GPIO (from WROOM-32D TX)"
+        default 5
+
+endmenu

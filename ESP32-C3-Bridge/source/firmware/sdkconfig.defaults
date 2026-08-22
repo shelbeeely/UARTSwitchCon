@@ -1,0 +1,8 @@
+# This firmware targets ESP32-C3 and only needs Wi-Fi (station) + UART +
+# HTTP server - no Bluetooth at all (that leg is handled entirely by the
+# separate ESP32-WROOM-32D board). Select the target with:
+#   idf.py set-target esp32c3
+#
+# Wi-Fi SSID/password are set via `idf.py menuconfig` under
+# "UARTSwitchCon Bridge Configuration", or by editing sdkconfig directly
+# after running set-target. No other non-default config is required.
