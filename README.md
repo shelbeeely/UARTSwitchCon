@@ -14,6 +14,7 @@ The ESP32 can act as a Left or Right Joy-Con, or a Pro Controller. (Wireless onl
 - Left Joy-Con is the recommended usage, as it has the least amount of fiddlyness.
 - Requires an **original ESP32** (e.g. ESP32-WROOM-32D) - it emulates the controller over Bluetooth Classic HID, which only that chip's radio supports. ESP32-S3/C3/C6/H2 boards (including the ESP32-C3-based Xteink X4) are BLE-only and cannot run this firmware; see [ESP32/README.md](ESP32/README.md#supported-hardware) for details.
 - Want to control it from a BLE-only board (like an ESP32-C3) or over Wi-Fi instead of a wired UART connection to a PC? See [ESP32-C3-Bridge](ESP32-C3-Bridge/) - it hosts a web controller on the C3 and relays commands to a WROOM-32D over UART, which does the actual Bluetooth Classic HID work.
+- Want an AI agent to decide the button presses instead of a person? See [espclaw-agent](espclaw-agent/) - a patch that adds Switch-control tools to [ESPClaw](https://github.com/Seeed-Projects/espclaw), a $5-chip LLM agent firmware that runs directly on ESP32-C3/S3 and relays its tool calls to a WROOM-32D over the same UART link.
 
 A compatible USB-enabled AVR (Arduino Micro/ATMega32u4, ATMega16u2 (HoodLoader2? :3)) can act as a "HORIPAD S", which in turn acts like a Wired Pro Controller. (Wired only)
 
