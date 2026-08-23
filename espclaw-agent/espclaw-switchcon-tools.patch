@@ -1,48 +1,28 @@
 diff --git a/main/Kconfig.projbuild b/main/Kconfig.projbuild
-index 7fcd4fb..095eeb6 100644
+index 7fcd4fb..7a965dd 100644
 --- a/main/Kconfig.projbuild
 +++ b/main/Kconfig.projbuild
-@@ -338,6 +338,61 @@ menu "ESPClaw Configuration"
+@@ -338,6 +338,41 @@ menu "ESPClaw Configuration"
              default 5000
      endmenu
  
 +    menu "Switch Controller Link"
-+        config ESPCLAW_SWITCH_UART_PORT
-+            int "UART port number to the WROOM-32D"
-+            range 0 2
-+            default 1
++        config ESPCLAW_SWITCH_ESPNOW_PEER_MAC
++            string "WROOM-32D's MAC address"
++            default ""
 +            help
-+                Which hardware UART controller to use for the wired link to
-+                the ESP32-WROOM-32D. UART1 is usually the safest default
-+                since UART0 is commonly tied to the console. Note: C3/C6
-+                boards only have UART0/UART1 (2 total) - UART2 is S3-only.
-+
-+        config ESPCLAW_SWITCH_UART_TX_PIN
-+            int "UART TX GPIO (to WROOM-32D RX)"
-+            default 9
-+            help
-+                Change this to whatever GPIO is actually broken out on your
-+                board. Defaults assume an Xteink X4: GPIO4-6/8/10/21 are
-+                taken by the e-paper display, GPIO0-3 by buttons/battery,
-+                GPIO12 by the SD card, GPIO18/19 by USB - GPIO9 is the only
-+                clearly-free pin left, and it's the boot-strapping pin.
-+                Used here as an output (C3-driven), which is boot-safe: the
-+                chip's own internal pull-up holds it in the "normal boot"
-+                state before your code takes over the pin. Still worth
-+                confirming the board boots normally with it wired up before
-+                relying on this.
-+
-+        config ESPCLAW_SWITCH_UART_RX_PIN
-+            int "UART RX GPIO (from WROOM-32D TX)"
-+            default 7
-+            help
-+                Default assumes an Xteink X4 and reuses the SD card's MISO
-+                pin (GPIO7) - there's no other free pin once the display,
-+                buttons, battery, and USB are accounted for. This means the
-+                SD card slot won't work at the same time as this UART link.
-+                If you don't need the SD card, this is fine as-is; if you
-+                do, change this and ESPCLAW_SWITCH_UART_TX_PIN to match
-+                whatever you free up instead.
++                Format AA:BB:CC:DD:EE:FF. Required - the link stays
++                unconfigured (and switch_press_button/switch_move_dpad/
++                switch_move_stick/switch_link_status all report errors)
++                without a valid MAC here. Flash and boot the WROOM-32D
++                first (with the wireless-input addition described in
++                UARTSwitchCon's ESP32/README.md), read its MAC from the
++                serial monitor, then set it here via idf.py menuconfig.
++                Requires WiFi station mode to already be configured above
++                (ESPCLAW_WIFI_SSID/PASSWORD) and joining the same network
++                as the WROOM-32D, since ESP-NOW peers must share a radio
++                channel and an AP-connected STA is pinned to whatever
++                channel that AP uses.
 +
 +        config ESPCLAW_SWITCH_TAP_MS
 +            int "Default button/dpad/stick hold duration (ms)"
@@ -621,227 +601,154 @@ index 0000000..d3e7160
 +                               uint8_t scale, const char *const *lines, int line_count);
 +
 +#endif /* HAL_EPD_X4_H */
-diff --git a/main/hal/hal_uart_switch.c b/main/hal/hal_uart_switch.c
+diff --git a/main/hal/hal_espnow_switch.c b/main/hal/hal_espnow_switch.c
 new file mode 100644
-index 0000000..632b893
+index 0000000..4eac2e7
 --- /dev/null
-+++ b/main/hal/hal_uart_switch.c
-@@ -0,0 +1,198 @@
++++ b/main/hal/hal_espnow_switch.c
+@@ -0,0 +1,119 @@
 +/*
-+ * ESPClaw - hal/hal_uart_switch.c
-+ * See hal_uart_switch.h. Implements the exact wire protocol used by
-+ * UARTSwitchCon's ESP32 firmware and its client.py reference client:
-+ * handshake (0xFF flush, 0x33/0xCC vanilla sync -> simplified "SYNCED"
-+ * input mode), 8-byte packet + CRC8, 1-byte ACK (0x90).
++ * ESPClaw - hal/hal_espnow_switch.c
++ * See hal_espnow_switch.h.
 + */
-+#include "hal_uart_switch.h"
++#include "hal_espnow_switch.h"
 +#include "config.h"
-+#include "driver/uart.h"
 +#include "esp_log.h"
-+#include "freertos/FreeRTOS.h"
-+#include "freertos/task.h"
++#include "esp_now.h"
++#include "esp_wifi.h"
++#include <stdio.h>
 +#include <string.h>
 +
-+static const char *TAG = "hal_uart_switch";
-+
-+#define COMMAND_SYNC_1      0x33
-+#define COMMAND_SYNC_2      0xCC
-+#define COMMAND_SYNC_START  0xFF
-+
-+#define RESP_USB_ACK        0x90
-+#define RESP_SYNC_START     0xFF
-+#define RESP_SYNC_1         0xCC
-+#define RESP_SYNC_OK        0x33
-+
-+#define SWITCH_UART_NUM   ((uart_port_t)CONFIG_ESPCLAW_SWITCH_UART_PORT)
-+#define SWITCH_UART_BAUD  19200
++static const char *TAG = "hal_espnow_switch";
 +
 +typedef struct {
-+    uint16_t buttons;
-+    uint8_t  dpad;
-+    uint8_t  lx;
-+    uint8_t  ly;
++  uint16_t buttons;
++  uint8_t dpad;
++  uint8_t lx;
++  uint8_t ly;
 +} switch_state_t;
 +
-+static switch_state_t s_state = { .buttons = 0, .dpad = SWITCH_DPAD_CENTER, .lx = 128, .ly = 128 };
-+static bool s_inited = false;
++/* [buttons:u16, dpad:u8, lx:u8, ly:u8] - must match
++ * ESP32/source/firmware/main/main.c's espnow_switch_packet_t exactly. */
++typedef struct __attribute__((packed)) {
++  uint16_t buttons;
++  uint8_t dpad;
++  uint8_t lx;
++  uint8_t ly;
++} espnow_switch_packet_t;
++
++static switch_state_t s_state = {.buttons = 0, .dpad = SWITCH_DPAD_CENTER, .lx = 128, .ly = 128};
++static uint8_t s_peer_mac[6];
 +static bool s_synced = false;
 +
-+static uint8_t crc8_ccitt_update(uint8_t inCrc, uint8_t inData)
-+{
-+    uint8_t data = inCrc ^ inData;
-+    for (uint8_t i = 0; i < 8; i++) {
-+        data = (data & 0x80) ? (uint8_t)((data << 1) ^ 0x07) : (uint8_t)(data << 1);
-+    }
-+    return data;
++static void espnow_send_cb(const uint8_t *mac_addr, esp_now_send_status_t status) {
++  if (status != ESP_NOW_SEND_SUCCESS) {
++    ESP_LOGW(TAG, "send to WROOM-32D not ACKed at the link layer");
++  }
 +}
 +
-+static int uart_read_byte(TickType_t timeout)
-+{
-+    uint8_t b;
-+    int n = uart_read_bytes(SWITCH_UART_NUM, &b, 1, timeout);
-+    return (n == 1) ? b : -1;
++static esp_err_t send_current(void) {
++  if (!s_synced) return ESP_ERR_INVALID_STATE;
++
++  espnow_switch_packet_t pkt = {
++      .buttons = s_state.buttons,
++      .dpad = s_state.dpad,
++      .lx = s_state.lx,
++      .ly = s_state.ly,
++  };
++  return esp_now_send(s_peer_mac, (const uint8_t *)&pkt, sizeof(pkt));
 +}
 +
-+static void uart_write_byte(uint8_t b)
-+{
-+    uart_write_bytes(SWITCH_UART_NUM, (const char *)&b, 1);
++esp_err_t hal_espnow_switch_init(void) {
++  if (s_synced) return ESP_OK;
++
++  if (sscanf(CONFIG_ESPCLAW_SWITCH_ESPNOW_PEER_MAC,
++             "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx", &s_peer_mac[0], &s_peer_mac[1],
++             &s_peer_mac[2], &s_peer_mac[3], &s_peer_mac[4],
++             &s_peer_mac[5]) != 6) {
++    ESP_LOGE(TAG, "ESPCLAW_SWITCH_ESPNOW_PEER_MAC is not set/valid - set it via "
++                  "idf.py menuconfig to the WROOM-32D's MAC address (read from "
++                  "its own boot log)");
++    return ESP_ERR_INVALID_ARG;
++  }
++
++  esp_err_t err = esp_now_init();
++  if (err != ESP_OK) {
++    ESP_LOGE(TAG, "esp_now_init failed: %s", esp_err_to_name(err));
++    return err;
++  }
++  ESP_ERROR_CHECK(esp_now_register_send_cb(espnow_send_cb));
++
++  esp_now_peer_info_t peer = {0};
++  memcpy(peer.peer_addr, s_peer_mac, 6);
++  peer.channel = 0;  // use whatever channel this STA is already on
++  peer.ifidx = WIFI_IF_STA;
++  peer.encrypt = false;
++  err = esp_now_add_peer(&peer);
++  if (err != ESP_OK) {
++    ESP_LOGE(TAG, "esp_now_add_peer failed: %s", esp_err_to_name(err));
++    return err;
++  }
++
++  uint8_t mac[6];
++  esp_wifi_get_mac(WIFI_IF_STA, mac);
++  ESP_LOGI(TAG, "ESP-NOW ready. This board's MAC: %02x:%02x:%02x:%02x:%02x:%02x "
++                "(enter this as ESPNOW_PEER_MAC on the WROOM-32D side, if used)",
++           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
++  s_synced = true;
++  return ESP_OK;
 +}
 +
-+/* Matches client.py's force_sync(): flush, then the vanilla 0x33/0xCC
-+ * handshake that lands the WROOM-32D in its simplified "SYNCED" mode. */
-+static bool do_force_sync(void)
-+{
-+    uint8_t flush[9];
-+    memset(flush, COMMAND_SYNC_START, sizeof(flush));
-+    uart_flush_input(SWITCH_UART_NUM);
-+    uart_write_bytes(SWITCH_UART_NUM, (const char *)flush, sizeof(flush));
-+
-+    if (uart_read_byte(pdMS_TO_TICKS(200)) != RESP_SYNC_START) return false;
-+
-+    uart_write_byte(COMMAND_SYNC_1);
-+    if (uart_read_byte(pdMS_TO_TICKS(200)) != RESP_SYNC_1) return false;
-+
-+    uart_write_byte(COMMAND_SYNC_2);
-+    if (uart_read_byte(pdMS_TO_TICKS(200)) != RESP_SYNC_OK) return false;
-+
-+    return true;
++bool hal_espnow_switch_is_synced(void) {
++  return s_synced;
 +}
 +
-+/* [high, low, dpad, left_x, left_y, right_x, right_y, vendor] + CRC8.
-+ * Right stick is unused by this HAL - always sent centered, which the
-+ * WROOM-32D firmware's Joy-Con-L simplification already treats as
-+ * "no input" and falls back to D-pad/left-stick. */
-+static bool send_packet(void)
-+{
-+    uint8_t packet[8] = {
-+        (uint8_t)(s_state.buttons >> 8),
-+        (uint8_t)(s_state.buttons & 0xFF),
-+        s_state.dpad,
-+        s_state.lx,
-+        s_state.ly,
-+        128,
-+        128,
-+        0x00,
-+    };
-+
-+    uint8_t bytes_out[9];
-+    memcpy(bytes_out, packet, 8);
-+    uint8_t crc = 0;
-+    for (int i = 0; i < 8; i++) crc = crc8_ccitt_update(crc, packet[i]);
-+    bytes_out[8] = crc;
-+
-+    uart_flush_input(SWITCH_UART_NUM);
-+    uart_write_bytes(SWITCH_UART_NUM, (const char *)bytes_out, sizeof(bytes_out));
-+
-+    return uart_read_byte(pdMS_TO_TICKS(50)) == RESP_USB_ACK;
++esp_err_t hal_espnow_switch_set_buttons(uint16_t mask, bool pressed) {
++  if (pressed) {
++    s_state.buttons |= mask;
++  } else {
++    s_state.buttons &= (uint16_t)~mask;
++  }
++  return send_current();
 +}
 +
-+/* Sends the current state, syncing first (and retrying once) if needed. */
-+static esp_err_t send_current_locked(void)
-+{
-+    if (!s_synced) {
-+        s_synced = do_force_sync();
-+        if (!s_synced) {
-+            ESP_LOGW(TAG, "could not sync with WROOM-32D");
-+            return ESP_FAIL;
-+        }
-+        ESP_LOGI(TAG, "synced with WROOM-32D");
-+    }
-+
-+    if (send_packet()) return ESP_OK;
-+
-+    /* One resync-and-retry before giving up, in case the link had gone stale. */
-+    ESP_LOGW(TAG, "no ACK, resyncing");
-+    s_synced = do_force_sync();
-+    if (s_synced && send_packet()) return ESP_OK;
-+
-+    s_synced = false;
-+    return ESP_FAIL;
++esp_err_t hal_espnow_switch_set_dpad(uint8_t dpad) {
++  s_state.dpad = dpad;
++  return send_current();
 +}
 +
-+esp_err_t hal_uart_switch_init(void)
-+{
-+    if (s_inited) return ESP_OK;
-+
-+    uart_config_t uart_config = {
-+        .baud_rate = SWITCH_UART_BAUD,
-+        .data_bits = UART_DATA_8_BITS,
-+        .parity    = UART_PARITY_DISABLE,
-+        .stop_bits = UART_STOP_BITS_1,
-+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
-+        .source_clk = UART_SCLK_DEFAULT,
-+    };
-+    esp_err_t err = uart_param_config(SWITCH_UART_NUM, &uart_config);
-+    if (err != ESP_OK) return err;
-+
-+    err = uart_set_pin(SWITCH_UART_NUM, CONFIG_ESPCLAW_SWITCH_UART_TX_PIN,
-+                       CONFIG_ESPCLAW_SWITCH_UART_RX_PIN, UART_PIN_NO_CHANGE,
-+                       UART_PIN_NO_CHANGE);
-+    if (err != ESP_OK) return err;
-+
-+    err = uart_driver_install(SWITCH_UART_NUM, 256, 256, 0, NULL, 0);
-+    if (err != ESP_OK) return err;
-+
-+    s_inited = true;
-+    ESP_LOGI(TAG, "uart link on port %d, TX=GPIO%d RX=GPIO%d", SWITCH_UART_NUM,
-+             CONFIG_ESPCLAW_SWITCH_UART_TX_PIN, CONFIG_ESPCLAW_SWITCH_UART_RX_PIN);
-+    return ESP_OK;
++esp_err_t hal_espnow_switch_set_stick(uint8_t x, uint8_t y) {
++  s_state.lx = x;
++  s_state.ly = y;
++  return send_current();
 +}
 +
-+bool hal_uart_switch_is_synced(void)
-+{
-+    return s_synced;
++esp_err_t hal_espnow_switch_resend(void) {
++  return send_current();
 +}
-+
-+esp_err_t hal_uart_switch_set_buttons(uint16_t mask, bool pressed)
-+{
-+    if (!s_inited) return ESP_ERR_INVALID_STATE;
-+    if (pressed) {
-+        s_state.buttons |= mask;
-+    } else {
-+        s_state.buttons &= (uint16_t)~mask;
-+    }
-+    return send_current_locked();
-+}
-+
-+esp_err_t hal_uart_switch_set_dpad(uint8_t dpad)
-+{
-+    if (!s_inited) return ESP_ERR_INVALID_STATE;
-+    s_state.dpad = dpad;
-+    return send_current_locked();
-+}
-+
-+esp_err_t hal_uart_switch_set_stick(uint8_t x, uint8_t y)
-+{
-+    if (!s_inited) return ESP_ERR_INVALID_STATE;
-+    s_state.lx = x;
-+    s_state.ly = y;
-+    return send_current_locked();
-+}
-+
-+esp_err_t hal_uart_switch_resend(void)
-+{
-+    if (!s_inited) return ESP_ERR_INVALID_STATE;
-+    return send_current_locked();
-+}
-diff --git a/main/hal/hal_uart_switch.h b/main/hal/hal_uart_switch.h
+diff --git a/main/hal/hal_espnow_switch.h b/main/hal/hal_espnow_switch.h
 new file mode 100644
-index 0000000..2aae08e
+index 0000000..0e2a18a
 --- /dev/null
-+++ b/main/hal/hal_uart_switch.h
-@@ -0,0 +1,66 @@
++++ b/main/hal/hal_espnow_switch.h
+@@ -0,0 +1,76 @@
 +/*
-+ * ESPClaw - hal/hal_uart_switch.h
-+ * UART HAL for the UARTSwitchCon link: relays controller state to a
-+ * separate ESP32-WROOM-32D board (running UARTSwitchCon/ESP32) over a
-+ * wired UART, using the wire protocol from
-+ * UARTSwitchCon/AVR/source/firmware/utils/client.py (handshake, packet
-+ * layout, CRC8). The WROOM-32D does all Bluetooth Classic HID work to the
++ * ESPClaw - hal/hal_espnow_switch.h
++ * ESP-NOW HAL for the UARTSwitchCon link: relays controller state
++ * wirelessly to a separate ESP32-WROOM-32D board (running
++ * UARTSwitchCon/ESP32) - no wire between the two boards. Packet field
++ * layout matches ESP32/source/firmware/main/main.c's
++ * espnow_switch_packet_t exactly, and reuses the same button/dpad bit
++ * meanings as UARTSwitchCon's client.py (AVR/source/firmware/utils/
++ * client.py). The WROOM-32D does all Bluetooth Classic HID work to the
 + * Nintendo Switch - this module never touches Bluetooth.
++ *
++ * Requires WiFi station mode already up (ESPClaw's own wifi_mgr_init_and_
++ * connect() runs before this HAL is initialised - see main.c) so this
++ * board's radio is on the same channel as the WROOM-32D's.
 + */
-+#ifndef HAL_UART_SWITCH_H
-+#define HAL_UART_SWITCH_H
++#ifndef HAL_ESPNOW_SWITCH_H
++#define HAL_ESPNOW_SWITCH_H
 +
 +#include "esp_err.h"
 +#include <stdint.h>
@@ -876,29 +783,33 @@ index 0000000..2aae08e
 +#define SWITCH_DPAD_L       0x06
 +#define SWITCH_DPAD_UL      0x07
 +
-+/* Initialise the UART link (call once at startup). Does not block on sync -
-+ * the handshake happens lazily on first send. */
-+esp_err_t hal_uart_switch_init(void);
++/* Initialise the ESP-NOW link (call once at startup, after WiFi station
++ * mode is already up). Parses ESPCLAW_SWITCH_ESPNOW_PEER_MAC and registers
++ * the WROOM-32D as a peer; returns an error if that's missing/malformed. */
++esp_err_t hal_espnow_switch_init(void);
 +
-+/* True once the WROOM-32D has ack'd the sync handshake. */
-+bool hal_uart_switch_is_synced(void);
++/* True once the link is configured (a valid peer MAC was parsed and the
++ * peer was registered). Unlike the old wired link this doesn't confirm the
++ * WROOM-32D actually received anything - ESP-NOW's send callback logs
++ * link-layer NACKs, but there's no per-packet application ACK to wait on. */
++bool hal_espnow_switch_is_synced(void);
 +
 +/* Set/clear button bits in the persistent state and send it immediately.
 + * `mask` may combine multiple SWITCH_BTN_* bits. */
-+esp_err_t hal_uart_switch_set_buttons(uint16_t mask, bool pressed);
++esp_err_t hal_espnow_switch_set_buttons(uint16_t mask, bool pressed);
 +
 +/* Set the dpad direction (one SWITCH_DPAD_* value) and send immediately. */
-+esp_err_t hal_uart_switch_set_dpad(uint8_t dpad);
++esp_err_t hal_espnow_switch_set_dpad(uint8_t dpad);
 +
 +/* Set the left stick position (0-255, 128=center) and send immediately. */
-+esp_err_t hal_uart_switch_set_stick(uint8_t x, uint8_t y);
++esp_err_t hal_espnow_switch_set_stick(uint8_t x, uint8_t y);
 +
 +/* Re-send the current persistent state (buttons/dpad/stick unchanged). */
-+esp_err_t hal_uart_switch_resend(void);
++esp_err_t hal_espnow_switch_resend(void);
 +
-+#endif /* HAL_UART_SWITCH_H */
++#endif /* HAL_ESPNOW_SWITCH_H */
 diff --git a/main/main.c b/main/main.c
-index 8924e9d..c0e58cf 100644
+index 8924e9d..a457675 100644
 --- a/main/main.c
 +++ b/main/main.c
 @@ -30,7 +30,9 @@
@@ -907,18 +818,19 @@ index 8924e9d..c0e58cf 100644
  #include "agent/persona.h"
 +#include "hal/hal_epd_x4.h"
  #include "hal/hal_gpio.h"
-+#include "hal/hal_uart_switch.h"
++#include "hal/hal_espnow_switch.h"
  #include "service/cron_service.h"
  #include "util/ratelimit.h"
  
-@@ -91,6 +93,18 @@ void app_main(void)
+@@ -91,6 +93,19 @@ void app_main(void)
      /* 5. GPIO HAL */
      hal_gpio_init();
  
-+    /* 5.5 UARTSwitchCon link (wired to a separate ESP32-WROOM-32D) */
-+    err = hal_uart_switch_init();
++    /* 5.5 UARTSwitchCon link (wireless ESP-NOW to a separate ESP32-WROOM-32D;
++     * requires WiFi station mode already up, hence after step 3 above) */
++    err = hal_espnow_switch_init();
 +    if (err != ESP_OK) {
-+        ESP_LOGW(TAG, "Switch UART link init failed: %s", esp_err_to_name(err));
++        ESP_LOGW(TAG, "Switch ESP-NOW link init failed: %s", esp_err_to_name(err));
 +    }
 +
 +    /* 5.6 Xteink X4 e-paper display (no-op / harmless failure on non-X4 boards) */
@@ -1002,7 +914,7 @@ index 176e508..f502a9e 100644
   * X-macro: build static tool table.
 diff --git a/main/tool/tool_switch.c b/main/tool/tool_switch.c
 new file mode 100644
-index 0000000..a68c8d1
+index 0000000..6134c77
 --- /dev/null
 +++ b/main/tool/tool_switch.c
 @@ -0,0 +1,176 @@
@@ -1010,9 +922,9 @@ index 0000000..a68c8d1
 + * ESPClaw - tool/tool_switch.c
 + * Lets the LLM press buttons on a Nintendo Switch via UARTSwitchCon.
 + * Included directly by tool_registry.c (not a standalone TU), same as
-+ * tool_gpio.c. All actual work happens in hal/hal_uart_switch.c.
++ * tool_gpio.c. All actual work happens in hal/hal_espnow_switch.c.
 + */
-+#include "hal/hal_uart_switch.h"
++#include "hal/hal_espnow_switch.h"
 +#include "util/json_util.h"
 +#include "config.h"
 +#include "freertos/FreeRTOS.h"
@@ -1092,12 +1004,12 @@ index 0000000..a68c8d1
 +        return false;
 +    }
 +
-+    if (hal_uart_switch_set_buttons((uint16_t)mask, true) != ESP_OK) {
-+        snprintf(result_buf, result_sz, "Error: no response from WROOM-32D (check wiring)");
++    if (hal_espnow_switch_set_buttons((uint16_t)mask, true) != ESP_OK) {
++        snprintf(result_buf, result_sz, "Error: ESP-NOW link not configured (set ESPCLAW_SWITCH_ESPNOW_PEER_MAC via menuconfig)");
 +        return false;
 +    }
 +    vTaskDelay(pdMS_TO_TICKS(hold_ms));
-+    hal_uart_switch_set_buttons((uint16_t)mask, false);
++    hal_espnow_switch_set_buttons((uint16_t)mask, false);
 +
 +    snprintf(result_buf, result_sz, "Pressed %s for %dms", button, hold_ms);
 +    return true;
@@ -1123,13 +1035,13 @@ index 0000000..a68c8d1
 +        return false;
 +    }
 +
-+    if (hal_uart_switch_set_dpad((uint8_t)dpad) != ESP_OK) {
-+        snprintf(result_buf, result_sz, "Error: no response from WROOM-32D (check wiring)");
++    if (hal_espnow_switch_set_dpad((uint8_t)dpad) != ESP_OK) {
++        snprintf(result_buf, result_sz, "Error: ESP-NOW link not configured (set ESPCLAW_SWITCH_ESPNOW_PEER_MAC via menuconfig)");
 +        return false;
 +    }
 +    if (dpad != SWITCH_DPAD_CENTER) {
 +        vTaskDelay(pdMS_TO_TICKS(hold_ms));
-+        hal_uart_switch_set_dpad(SWITCH_DPAD_CENTER);
++        hal_espnow_switch_set_dpad(SWITCH_DPAD_CENTER);
 +    }
 +
 +    snprintf(result_buf, result_sz, "D-pad %s for %dms", direction, hold_ms);
@@ -1154,13 +1066,13 @@ index 0000000..a68c8d1
 +    uint8_t sx = (uint8_t)(((x + 100) * 255) / 200);
 +    uint8_t sy = (uint8_t)(((y + 100) * 255) / 200);
 +
-+    if (hal_uart_switch_set_stick(sx, sy) != ESP_OK) {
-+        snprintf(result_buf, result_sz, "Error: no response from WROOM-32D (check wiring)");
++    if (hal_espnow_switch_set_stick(sx, sy) != ESP_OK) {
++        snprintf(result_buf, result_sz, "Error: ESP-NOW link not configured (set ESPCLAW_SWITCH_ESPNOW_PEER_MAC via menuconfig)");
 +        return false;
 +    }
 +    if (x != 0 || y != 0) {
 +        vTaskDelay(pdMS_TO_TICKS(hold_ms));
-+        hal_uart_switch_set_stick(128, 128);
++        hal_espnow_switch_set_stick(128, 128);
 +    }
 +
 +    snprintf(result_buf, result_sz, "Stick to (%d,%d) for %dms", x, y, hold_ms);
@@ -1170,16 +1082,16 @@ index 0000000..a68c8d1
 +static bool tool_switch_link_status(const char *input_json, char *result_buf, size_t result_sz)
 +{
 +    (void)input_json;
-+    bool synced = hal_uart_switch_is_synced();
++    bool synced = hal_espnow_switch_is_synced();
 +    if (!synced) {
 +        /* Poke the link once so status reflects a fresh attempt, not stale state. */
-+        hal_uart_switch_resend();
-+        synced = hal_uart_switch_is_synced();
++        hal_espnow_switch_resend();
++        synced = hal_espnow_switch_is_synced();
 +    }
 +    snprintf(result_buf, result_sz, synced
-+             ? "Linked: WROOM-32D is responding on the UART link."
-+             : "Not linked: no ACK from WROOM-32D. Check wiring, baud (19200), "
-+               "and that it's running UARTSwitchCon/ESP32 firmware.");
++             ? "Linked: ESP-NOW peer configured for the WROOM-32D."
++             : "Not linked: ESPCLAW_SWITCH_ESPNOW_PEER_MAC is unset or invalid - "
++               "set it via menuconfig to the WROOM-32D's MAC address.");
 +    return true;
 +}
 diff --git a/main/tool/tool_x4_display.c b/main/tool/tool_x4_display.c

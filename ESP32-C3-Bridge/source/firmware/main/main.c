@@ -1,24 +1,24 @@
 //
-// UARTSwitchCon ESP32-C3 Wi-Fi -> UART bridge.
+// UARTSwitchCon ESP32-C3 Wi-Fi -> ESP-NOW bridge.
 //
 // Hosts a small web page (see index.html) over Wi-Fi and relays the
 // button/stick state submitted by the browser to a separate
-// ESP32-WROOM-32D board (running the firmware in ../../ESP32) over a wired
-// UART link, using the same wire protocol as
-// AVR/source/firmware/utils/client.py. The WROOM-32D is the only board that
-// talks Bluetooth Classic HID to the Switch - this board never does, since
-// the ESP32-C3 radio has no Bluetooth Classic hardware at all. See the
-// top-level README for details on that split.
+// ESP32-WROOM-32D board (running the firmware in ../../ESP32) wirelessly
+// over ESP-NOW - no wire between the two boards. The WROOM-32D is the only
+// board that talks Bluetooth Classic HID to the Switch - this board never
+// does, since the ESP32-C3 radio has no Bluetooth Classic hardware at all.
+// See the top-level README for details on that split.
 //
 
+#include <stdio.h>
 #include <string.h>
 
 #include "cJSON.h"
-#include "driver/uart.h"
 #include "esp_event.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_now.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
@@ -27,38 +27,13 @@
 #include "nvs_flash.h"
 #include "sdkconfig.h"
 
-static const char *TAG = "uart_bridge";
-
-// ---------------------------------------------------------------------
-// Wire protocol constants - must match ESP32/source/firmware/main/main.c
-// and AVR/source/firmware/utils/client.py exactly.
-// ---------------------------------------------------------------------
-#define COMMAND_SYNC_1 0x33
-#define COMMAND_SYNC_2 0xCC
-#define COMMAND_SYNC_START 0xFF
-
-#define RESP_USB_ACK 0x90
-#define RESP_SYNC_START 0xFF
-#define RESP_SYNC_1 0xCC
-#define RESP_SYNC_OK 0x33
+static const char *TAG = "espnow_bridge";
 
 #define A_DPAD_CENTER 0x08
 
-static uint8_t crc8_ccitt_update(uint8_t inCrc, uint8_t inData) {
-  uint8_t data = inCrc ^ inData;
-  for (uint8_t i = 0; i < 8; i++) {
-    if ((data & 0x80) != 0) {
-      data = (uint8_t)((data << 1) ^ 0x07);
-    } else {
-      data <<= 1;
-    }
-  }
-  return data;
-}
-
 // ---------------------------------------------------------------------
 // Shared controller state, written by the HTTP handler, read by the
-// UART sender task.
+// ESP-NOW sender task.
 // ---------------------------------------------------------------------
 typedef struct {
   uint16_t buttons;
@@ -147,114 +122,90 @@ static void wifi_init_sta(void) {
 }
 
 // ---------------------------------------------------------------------
-// UART link to the WROOM-32D.
+// ESP-NOW link to the WROOM-32D. Packet layout matches
+// ESP32/source/firmware/main/main.c's espnow_switch_packet_t exactly -
+// [buttons:u16, dpad:u8, lx:u8, ly:u8], same bit meanings as
+// AVR/source/firmware/utils/client.py's BTN_*/A_DPAD_* constants.
 // ---------------------------------------------------------------------
-#define UART_LINK_NUM (CONFIG_UARTBRIDGE_UART_PORT_NUM)
-#define UART_LINK_BAUD 19200
+typedef struct __attribute__((packed)) {
+  uint16_t buttons;
+  uint8_t dpad;
+  uint8_t lx;
+  uint8_t ly;
+} espnow_switch_packet_t;
 
-static void uart_link_init(void) {
-  uart_config_t uart_config = {
-      .baud_rate = UART_LINK_BAUD,
-      .data_bits = UART_DATA_8_BITS,
-      .parity = UART_PARITY_DISABLE,
-      .stop_bits = UART_STOP_BITS_1,
-      .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
-      .source_clk = UART_SCLK_DEFAULT,
-  };
-  ESP_ERROR_CHECK(uart_param_config(UART_LINK_NUM, &uart_config));
-  ESP_ERROR_CHECK(uart_set_pin(UART_LINK_NUM, CONFIG_UARTBRIDGE_UART_TX_PIN,
-                               CONFIG_UARTBRIDGE_UART_RX_PIN, UART_PIN_NO_CHANGE,
-                               UART_PIN_NO_CHANGE));
-  ESP_ERROR_CHECK(uart_driver_install(UART_LINK_NUM, 256, 256, 0, NULL, 0));
-  ESP_LOGI(TAG, "uart link on port %d, TX=GPIO%d RX=GPIO%d", UART_LINK_NUM,
-           CONFIG_UARTBRIDGE_UART_TX_PIN, CONFIG_UARTBRIDGE_UART_RX_PIN);
+static uint8_t s_peer_mac[6];
+static volatile bool s_peer_configured = false;
+
+static void espnow_send_cb(const uint8_t *mac_addr, esp_now_send_status_t status) {
+  if (status != ESP_NOW_SEND_SUCCESS) {
+    ESP_LOGW(TAG, "send to WROOM-32D not ACKed at the link layer");
+  }
 }
 
-// Reads a single byte with a short timeout. Returns -1 on timeout.
-static int uart_link_read_byte(TickType_t timeout) {
-  uint8_t b;
-  int n = uart_read_bytes(UART_LINK_NUM, &b, 1, timeout);
-  return (n == 1) ? b : -1;
-}
+// Parses ESPNOW_PEER_MAC, brings up ESP-NOW, and registers the WROOM-32D as
+// a peer. Returns false (logging why) if the MAC is missing/malformed - the
+// sender task keeps retrying every 2s, so fixing ESPNOW_PEER_MAC via
+// menuconfig and reflashing is all that's needed to recover.
+static bool espnow_link_init(void) {
+  if (sscanf(CONFIG_UARTBRIDGE_ESPNOW_PEER_MAC, "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx",
+             &s_peer_mac[0], &s_peer_mac[1], &s_peer_mac[2], &s_peer_mac[3],
+             &s_peer_mac[4], &s_peer_mac[5]) != 6) {
+    ESP_LOGE(TAG, "ESPNOW_PEER_MAC is not set/valid - set it via idf.py menuconfig "
+                  "to the WROOM-32D's MAC address (read from its own boot log)");
+    return false;
+  }
 
-static void uart_link_write_byte(uint8_t b) {
-  uart_write_bytes(UART_LINK_NUM, (const char *)&b, 1);
-}
+  esp_err_t err = esp_now_init();
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "esp_now_init failed: %s", esp_err_to_name(err));
+    return false;
+  }
+  ESP_ERROR_CHECK(esp_now_register_send_cb(espnow_send_cb));
 
-// Sends a raw 8-byte packet (CRC appended), matching client.py's send_packet().
-static bool uart_link_send_packet(const uint8_t packet[8]) {
-  uint8_t bytes_out[9];
-  memcpy(bytes_out, packet, 8);
+  esp_now_peer_info_t peer = {0};
+  memcpy(peer.peer_addr, s_peer_mac, 6);
+  peer.channel = 0;  // use whatever channel this STA is already on
+  peer.ifidx = WIFI_IF_STA;
+  peer.encrypt = false;
+  err = esp_now_add_peer(&peer);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "esp_now_add_peer failed: %s", esp_err_to_name(err));
+    return false;
+  }
 
-  uint8_t crc = 0;
-  for (int i = 0; i < 8; i++) crc = crc8_ccitt_update(crc, packet[i]);
-  bytes_out[8] = crc;
-
-  uart_flush_input(UART_LINK_NUM);
-  uart_write_bytes(UART_LINK_NUM, (const char *)bytes_out, sizeof(bytes_out));
-
-  int reply = uart_link_read_byte(pdMS_TO_TICKS(50));
-  return reply == RESP_USB_ACK;
-}
-
-// Matches client.py's force_sync(): flush, then walk the vanilla handshake
-// (0x33/0xCC) so the WROOM-32D lands in the simplified "SYNCED" input mode.
-static bool uart_link_force_sync(void) {
-  uint8_t flush[9];
-  memset(flush, COMMAND_SYNC_START, sizeof(flush));
-  uart_flush_input(UART_LINK_NUM);
-  uart_write_bytes(UART_LINK_NUM, (const char *)flush, sizeof(flush));
-
-  if (uart_link_read_byte(pdMS_TO_TICKS(200)) != RESP_SYNC_START) return false;
-
-  uart_link_write_byte(COMMAND_SYNC_1);
-  if (uart_link_read_byte(pdMS_TO_TICKS(200)) != RESP_SYNC_1) return false;
-
-  uart_link_write_byte(COMMAND_SYNC_2);
-  if (uart_link_read_byte(pdMS_TO_TICKS(200)) != RESP_SYNC_OK) return false;
-
+  uint8_t mac[6];
+  esp_wifi_get_mac(WIFI_IF_STA, mac);
+  ESP_LOGI(TAG, "ESP-NOW ready. This board's MAC: %02x:%02x:%02x:%02x:%02x:%02x "
+                "(enter this as ESPNOW_PEER_MAC on the WROOM-32D side, if used)",
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  s_peer_configured = true;
   return true;
 }
 
 // Continuously relays the current controller_state_t to the WROOM-32D.
 // Sends periodically regardless of whether the state changed - this keeps
-// the link self-healing (a dropped byte just gets corrected on the next
+// the link self-healing (a dropped packet just gets corrected on the next
 // send) and mirrors how the WROOM-32D's own send_task free-runs.
-static void uart_sender_task(void *pv) {
-  bool synced = false;
+static void espnow_sender_task(void *pv) {
+  while (!s_peer_configured) {
+    if (espnow_link_init()) break;
+    vTaskDelay(pdMS_TO_TICKS(2000));
+  }
 
   while (1) {
-    if (!synced) {
-      synced = uart_link_force_sync();
-      if (!synced) {
-        ESP_LOGW(TAG, "could not sync with WROOM-32D, retrying...");
-        vTaskDelay(pdMS_TO_TICKS(500));
-        continue;
-      }
-      ESP_LOGI(TAG, "synced with WROOM-32D");
-    }
-
     controller_state_t snapshot;
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
     snapshot = s_state;
     xSemaphoreGive(s_state_mutex);
 
-    // [high, low, dpad, left_x, left_y, right_x, right_y, vendor]
-    uint8_t packet[8] = {
-        (uint8_t)(snapshot.buttons >> 8),
-        (uint8_t)(snapshot.buttons & 0xFF),
-        snapshot.dpad,
-        snapshot.lx,
-        snapshot.ly,
-        128,  // right stick unused by this bridge - always centered
-        128,
-        0x00,
+    espnow_switch_packet_t pkt = {
+        .buttons = snapshot.buttons,
+        .dpad = snapshot.dpad,
+        .lx = snapshot.lx,
+        .ly = snapshot.ly,
     };
-
-    if (!uart_link_send_packet(packet)) {
-      ESP_LOGW(TAG, "no ACK from WROOM-32D, will resync");
-      synced = false;
-    }
+    esp_now_send(s_peer_mac, (const uint8_t *)&pkt, sizeof(pkt));
 
     vTaskDelay(pdMS_TO_TICKS(30));
   }
@@ -345,9 +296,8 @@ void app_main(void) {
 
   s_state_mutex = xSemaphoreCreateMutex();
 
-  uart_link_init();
   wifi_init_sta();
   start_http_server();
 
-  xTaskCreate(uart_sender_task, "uart_sender", 4096, NULL, 5, NULL);
+  xTaskCreate(espnow_sender_task, "espnow_sender", 4096, NULL, 5, NULL);
 }

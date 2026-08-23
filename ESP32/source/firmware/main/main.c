@@ -14,6 +14,7 @@
 // are BLE-only and cannot run this firmware - see ESP32/README.md.
 
 #include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "driver/gpio.h"
@@ -22,16 +23,21 @@
 #include "esp_bt_device.h"
 #include "esp_bt_main.h"
 #include "esp_err.h"
+#include "esp_event.h"
 #include "esp_gap_bt_api.h"
 #include "esp_hidd_api.h"
 #include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_now.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "sdkconfig.h"
 
 #define LED_GPIO 12
 #define PIN_SEL (1ULL << LED_GPIO)
@@ -73,6 +79,14 @@ TaskHandle_t BlinkHandle = NULL;
 // Timer has +1 added to it every send cycle
 // Apparently, it can be used to detect packet loss/excess latency
 uint8_t timer = 0;
+
+// Wireless (ESP-NOW) input path - see espnow_recv_cb()/espnow_link_init()
+// below. Independent of, and in addition to, the wired UART path above:
+// whichever one last delivered a valid packet is what's currently driving
+// but1_send/but2_send/but3_send/lx_send/ly_send.
+static volatile bool espnow_synced = false;
+static volatile TickType_t espnow_last_rx_tick = 0;
+#define ESPNOW_TIMEOUT_MS (CONFIG_UARTSWITCHCON_ESPNOW_TIMEOUT_MS)
 
 typedef enum {
   SYNCED,
@@ -164,6 +178,262 @@ void send_byte_(uint8_t data) {
 void send_byte(uint8_t data) {
   send_byte_(data);
   ESP_LOGI("uart out", "%X", data);
+}
+
+// Simplified ("Chocolate"/SYNCED-mode) packet handling, converting an 8-byte
+// [high, low, dpad, left_x, left_y, right_x, right_y, vendor] packet into
+// but1_send/but2_send/but3_send/lx_send/ly_send/cx_send/cy_send for the
+// configured CONTROLLER_TYPE. Shared by both the wired UART path (uart_task,
+// called with uart_data) and the wireless ESP-NOW path (espnow_recv_cb,
+// called with a packet built from the received button/dpad/stick fields) so
+// the two input sources can never disagree on what a given packet means.
+static void apply_synced_packet(const uint8_t data[8]) {
+  if (CONTROLLER_TYPE == PRO_CON) {
+    // data[0] &= ~(1 << 7);  // Clear SL
+    // data[0] &= ~(1 << 6);  // Clear SR
+  }
+  bool up_button = ((data[1] >> 3) & 1);
+  bool down_button = ((data[1] >> 1) & 1);
+  bool left_button = ((data[1] >> 0) & 1);
+  bool right_button = ((data[1] >> 2) & 1);
+
+  bool start_button = ((data[0] >> 1) & 1) || ((data[0] >> 0) & 1);
+
+  bool stickclick_button = ((data[0] >> 3) & 1) || ((data[0] >> 2) & 1);
+
+  bool left_shoulder = ((data[0] >> 6) & 1) || ((data[1] >> 4) & 1) ||
+                       ((data[1] >> 6) & 1);
+  bool right_shoulder = ((data[0] >> 7) & 1) || ((data[1] >> 5) & 1) ||
+                        ((data[1] >> 7) & 1);
+
+  bool home_button = ((data[0] >> 4) & 1);
+  bool capture_button = ((data[0] >> 5) & 1);
+
+  uint8_t stickX = 128;
+  uint8_t stickY = 128;
+  if (data[2] != A_DPAD_CENTER) {
+    switch (data[2]) {
+      case A_DPAD_CENTER:
+        break;
+      case A_DPAD_U:
+        stickY = 255;
+        break;
+      case A_DPAD_R:
+        stickX = 255;
+        break;
+      case A_DPAD_D:
+        stickY = 0;
+        break;
+      case A_DPAD_L:
+        stickX = 0;
+        break;
+      case A_DPAD_U_R:
+        stickY = 255;
+        stickX = 255;
+        break;
+      case A_DPAD_U_L:
+        stickY = 255;
+        stickX = 0;
+        break;
+      case A_DPAD_D_R:
+        stickY = 0;
+        stickX = 255;
+        break;
+      case A_DPAD_D_L:
+        stickY = 0;
+        stickX = 0;
+        break;
+
+      default:
+        break;
+    }
+  } else {
+    if (data[3] != 128 || data[4] != 128) {
+      stickX = data[3];
+      stickY = 255 - data[4];
+    } else if (data[5] != 128 || data[6] != 128) {
+      stickX = data[5];
+      stickY = 255 - data[6];
+    }
+  }
+
+  // Clearing button bytes.
+  but1_send = 0;
+  but2_send = 0;
+  but3_send = 0;
+  if (CONTROLLER_TYPE == PRO_CON) {
+    // data[0] &= ~(1 << 7);  // Clear SL
+    // data[0] &= ~(1 << 6);  // Clear SR
+    lx_send = stickX;
+    ly_send = stickY;
+    cx_send = 128;
+    cy_send = 128;
+    but1_send = (left_button << 0) +     // Y
+                (up_button << 1) +       // X
+                (down_button << 2) +     // B
+                (right_button << 3) +    // A
+                (right_shoulder << 6) +  // R
+                (right_shoulder << 7);   // ZR
+
+    but2_send += (home_button << 4) +        // Home
+                 (start_button << 1) +       // +/Start
+                 (stickclick_button << 3) +  // L Stick Click
+                 (capture_button << 5);
+
+    but3_send = (left_shoulder << 6) +  // L
+                (left_shoulder << 7);   // ZL
+  }
+  if (CONTROLLER_TYPE == JOYCON_R) {
+    // If this is a right joycon or a procon.
+
+    lx_send = 128;
+    ly_send = 128;
+    cx_send = 255 - stickY;
+    cy_send = stickX;
+
+    but1_send = (up_button << 0) +       // Y
+                (right_button << 1) +    // X
+                (left_button << 2) +     // B
+                (down_button << 3) +     // A
+                (right_shoulder << 4) +  // SR
+                (left_shoulder << 5);    // SL
+
+    but2_send += (home_button << 4) +       // Home
+                 (start_button << 1) +      // +/Start
+                 (stickclick_button << 2);  // R Stick Click
+  }
+
+  if (CONTROLLER_TYPE == JOYCON_L) {
+    // If this is a left joycon or a procon.
+
+    lx_send = stickY;
+    ly_send = 255 - stickX;
+    cx_send = 128;
+    cy_send = 128;
+
+    but3_send = (right_button << 0) +    // Y
+                (left_button << 1) +     // X
+                (up_button << 2) +       // B
+                (down_button << 3) +     // A
+                (right_shoulder << 4) +  // SR
+                (left_shoulder << 5);    // SL
+
+    but2_send += (start_button << 0) +       // -/Select
+                 (stickclick_button << 3) +  // L Stick Click
+                 (capture_button << 5);      // Capture
+  }
+}
+
+// [high, low, dpad, lx, ly] - the wireless equivalent of the wired
+// protocol's 8-byte [high, low, dpad, left_x, left_y, right_x, right_y,
+// vendor] packet, minus the fields this build never uses (right stick,
+// vendor byte, and the CRC8/handshake framing a byte-stream link needs but a
+// discrete ESP-NOW datagram already gets for free). Field values use the
+// same bit layout as AVR/source/firmware/utils/client.py's BTN_*/A_DPAD_*
+// constants and ESP32-C3-Bridge/espclaw-agent's packet builders.
+typedef struct __attribute__((packed)) {
+  uint16_t buttons;
+  uint8_t dpad;
+  uint8_t lx;
+  uint8_t ly;
+} espnow_switch_packet_t;
+
+static void espnow_recv_cb(const esp_now_recv_info_t *info, const uint8_t *data,
+                           int len) {
+  const char *TAG = "espnow_recv";
+  if (len != (int)sizeof(espnow_switch_packet_t)) {
+    ESP_LOGW(TAG, "dropped packet with unexpected length %d", len);
+    return;
+  }
+
+  // Optional sender filter (basic sanity check, not real security - MAC
+  // addresses aren't authenticated over ESP-NOW). Leave
+  // ESPNOW_PEER_MAC empty in menuconfig to accept from any sender.
+  if (CONFIG_UARTSWITCHCON_ESPNOW_PEER_MAC[0] != '\0') {
+    static uint8_t s_expected_peer[6];
+    static bool s_have_expected_peer = false;
+    if (!s_have_expected_peer) {
+      s_have_expected_peer =
+          (sscanf(CONFIG_UARTSWITCHCON_ESPNOW_PEER_MAC,
+                  "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx", &s_expected_peer[0],
+                  &s_expected_peer[1], &s_expected_peer[2], &s_expected_peer[3],
+                  &s_expected_peer[4], &s_expected_peer[5]) == 6);
+    }
+    if (s_have_expected_peer && info->src_addr != NULL &&
+        memcmp(info->src_addr, s_expected_peer, 6) != 0) {
+      ESP_LOGW(TAG, "dropped packet from unexpected sender %02x:%02x:%02x:%02x:%02x:%02x",
+               info->src_addr[0], info->src_addr[1], info->src_addr[2],
+               info->src_addr[3], info->src_addr[4], info->src_addr[5]);
+      return;
+    }
+  }
+
+  espnow_switch_packet_t pkt;
+  memcpy(&pkt, data, sizeof(pkt));
+
+  uint8_t packet[8] = {
+      (uint8_t)(pkt.buttons >> 8),
+      (uint8_t)(pkt.buttons & 0xFF),
+      pkt.dpad,
+      pkt.lx,
+      pkt.ly,
+      128,  // right stick unused over this link - always centered
+      128,
+      0x00,
+  };
+  apply_synced_packet(packet);
+
+  espnow_last_rx_tick = xTaskGetTickCount();
+  if (!espnow_synced) {
+    espnow_synced = true;
+    ESP_LOGI(TAG, "synced (first packet received)");
+  }
+}
+
+// Brings up WiFi station mode (joining the same network as the wireless
+// controller front end, purely so both radios land on the same channel -
+// ESP-NOW peers must share a channel, and an AP-connected STA is pinned to
+// whatever channel that AP uses) plus the ESP-NOW receiver itself. Failure
+// here is non-fatal: the wired UART path above still works standalone.
+static void espnow_link_init(void) {
+  const char *TAG = "espnow_link_init";
+
+  ESP_ERROR_CHECK(esp_netif_init());
+  ESP_ERROR_CHECK(esp_event_loop_create_default());
+  esp_netif_create_default_wifi_sta();
+
+  wifi_init_config_t wifi_cfg = WIFI_INIT_CONFIG_DEFAULT();
+  ESP_ERROR_CHECK(esp_wifi_init(&wifi_cfg));
+  ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+
+  wifi_config_t sta_cfg = {
+      .sta =
+          {
+              .ssid = CONFIG_UARTSWITCHCON_WIFI_SSID,
+              .password = CONFIG_UARTSWITCHCON_WIFI_PASSWORD,
+              .threshold.authmode = WIFI_AUTH_WPA2_PSK,
+          },
+  };
+  if (strlen(CONFIG_UARTSWITCHCON_WIFI_PASSWORD) == 0) {
+    sta_cfg.sta.threshold.authmode = WIFI_AUTH_OPEN;
+  }
+  ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_cfg));
+  ESP_ERROR_CHECK(esp_wifi_start());
+  esp_wifi_connect();  // best-effort; ESP-NOW works once a channel is picked
+                       // even if the AP connection itself doesn't succeed
+
+  esp_err_t err = esp_now_init();
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "esp_now_init failed: %s", esp_err_to_name(err));
+    return;
+  }
+  ESP_ERROR_CHECK(esp_now_register_recv_cb(espnow_recv_cb));
+
+  uint8_t mac[6];
+  esp_wifi_get_mac(WIFI_IF_STA, mac);
+  ESP_LOGI(TAG, "ESP-NOW ready. This board's MAC: %02x:%02x:%02x:%02x:%02x:%02x "
+                "(enter this as the peer MAC on the C3 side)",
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
 
 static void uart_task() {
@@ -317,150 +587,10 @@ static void uart_task() {
               // so I'm just referencing it as such. :)
               // send_byte(RESP_UPDATE_ACK);
             } else if (uart_state == SYNCED) {
-              // Chocolate mode ahoy.
-              // This does the simplification for all types of controllers.
-              if (CONTROLLER_TYPE == PRO_CON) {
-                // uart_data[0] &= ~(1 << 7);  // Clear SL
-                // uart_data[0] &= ~(1 << 6);  // Clear SR
-              }
-              bool up_button = ((uart_data[1] >> 3) & 1);
-              bool down_button = ((uart_data[1] >> 1) & 1);
-              bool left_button = ((uart_data[1] >> 0) & 1);
-              bool right_button = ((uart_data[1] >> 2) & 1);
-
-              bool start_button =
-                  ((uart_data[0] >> 1) & 1) || ((uart_data[0] >> 0) & 1);
-
-              bool stickclick_button =
-                  ((uart_data[0] >> 3) & 1) || ((uart_data[0] >> 2) & 1);
-
-              bool left_shoulder = ((uart_data[0] >> 6) & 1) ||
-                                   ((uart_data[1] >> 4) & 1) ||
-                                   ((uart_data[1] >> 6) & 1);
-              bool right_shoulder = ((uart_data[0] >> 7) & 1) ||
-                                    ((uart_data[1] >> 5) & 1) ||
-                                    ((uart_data[1] >> 7) & 1);
-
-              bool home_button = ((uart_data[0] >> 4) & 1);
-              bool capture_button = ((uart_data[0] >> 5) & 1);
-
-              uint8_t stickX = 128;
-              uint8_t stickY = 128;
-              if (uart_data[2] != A_DPAD_CENTER) {
-                switch (uart_data[2]) {
-                  case A_DPAD_CENTER:
-                    break;
-                  case A_DPAD_U:
-                    stickY = 255;
-                    break;
-                  case A_DPAD_R:
-                    stickX = 255;
-                    break;
-                  case A_DPAD_D:
-                    stickY = 0;
-                    break;
-                  case A_DPAD_L:
-                    stickX = 0;
-                    break;
-                  case A_DPAD_U_R:
-                    stickY = 255;
-                    stickX = 255;
-                    break;
-                  case A_DPAD_U_L:
-                    stickY = 255;
-                    stickX = 0;
-                    break;
-                  case A_DPAD_D_R:
-                    stickY = 0;
-                    stickX = 255;
-                    break;
-                  case A_DPAD_D_L:
-                    stickY = 0;
-                    stickX = 0;
-                    break;
-
-                  default:
-                    break;
-                }
-              } else {
-                if (uart_data[3] != 128 || uart_data[4] != 128) {
-                  stickX = uart_data[3];
-                  stickY = 255 - uart_data[4];
-                } else if (uart_data[5] != 128 || uart_data[6] != 128) {
-                  stickX = uart_data[5];
-                  stickY = 255 - uart_data[6];
-                }
-              }
-
-              // Clearing button bytes.
-              but1_send = 0;
-              but2_send = 0;
-              but3_send = 0;
-              if (CONTROLLER_TYPE == PRO_CON) {
-                // uart_data[0] &= ~(1 << 7);  // Clear SL
-                // uart_data[0] &= ~(1 << 6);  // Clear SR
-                lx_send = stickX;
-                ly_send = stickY;
-                cx_send = 128;
-                cy_send = 128;
-                but1_send = (left_button << 0) +     // Y
-                            (up_button << 1) +       // X
-                            (down_button << 2) +     // B
-                            (right_button << 3) +    // A
-                            (right_shoulder << 6) +  // R
-                            (right_shoulder << 7);   // ZR
-
-                but2_send += (home_button << 4) +        // Home
-                             (start_button << 1) +       // +/Start
-                             (stickclick_button << 3) +  // L Stick Click
-                             (capture_button << 5);
-
-                but3_send = (left_shoulder << 6) +  // L
-                            (left_shoulder << 7);   // ZL
-
-                //(select_button << 0) +  // -/Select
-                //(((uart_data[0] >> 2) & 1) << 3);  // L
-                // Stick Click
-              }
-              if (CONTROLLER_TYPE == JOYCON_R) {
-                // If this is a right joycon or a procon.
-
-                lx_send = 128;
-                ly_send = 128;
-                cx_send = 255 - stickY;
-                cy_send = stickX;
-
-                but1_send = (up_button << 0) +       // Y
-                            (right_button << 1) +    // X
-                            (left_button << 2) +     // B
-                            (down_button << 3) +     // A
-                            (right_shoulder << 4) +  // SR
-                            (left_shoulder << 5);    // SL
-
-                but2_send += (home_button << 4) +       // Home
-                             (start_button << 1) +      // +/Start
-                             (stickclick_button << 2);  // R Stick Click
-              }
-
-              if (CONTROLLER_TYPE == JOYCON_L) {
-                // If this is a left joycon or a procon.
-
-                lx_send = stickY;
-                ly_send = 255 - stickX;
-                cx_send = 128;
-                cy_send = 128;
-
-                but3_send = (right_button << 0) +    // Y
-                            (left_button << 1) +     // X
-                            (up_button << 2) +       // B
-                            (down_button << 3) +     // A
-                            (right_shoulder << 4) +  // SR
-                            (left_shoulder << 5);    // SL
-
-                but2_send += (start_button << 0) +       // -/Select
-                             (stickclick_button << 3) +  // L Stick Click
-                             (capture_button << 5);      // Capture
-              }
+              // Chocolate mode ahoy. This does the simplification for all
+              // types of controllers - see apply_synced_packet() above,
+              // shared with the wireless ESP-NOW input path.
+              apply_synced_packet(uart_data);
               // send_byte(RESP_UPDATE_ACK);
             }
 
@@ -573,6 +703,22 @@ static uint8_t dummy[11] = {0x00, 0x8E, 0x00, 0x00, 0x00,
                             0x00, 0x08, 0x80, 0x00, 0x08, 0x80};
 
 void send_buttons() {
+  // If the wireless link was driving input but has gone quiet, neutralize
+  // rather than leave a stale button/stick held indefinitely (e.g. the C3
+  // lost power or walked out of range mid-press).
+  if (espnow_synced &&
+      (xTaskGetTickCount() - espnow_last_rx_tick) > pdMS_TO_TICKS(ESPNOW_TIMEOUT_MS)) {
+    espnow_synced = false;
+    but1_send = 0;
+    but2_send = 0;
+    but3_send = 0;
+    lx_send = 128;
+    ly_send = 128;
+    cx_send = 128;
+    cy_send = 128;
+    ESP_LOGW("espnow_recv", "timed out, no packet in %dms - neutralizing", ESPNOW_TIMEOUT_MS);
+  }
+
   xSemaphoreTake(xSemaphore, portMAX_DELAY);
   report30[0] = timer;
   dummy[0] = timer;
@@ -595,7 +741,7 @@ void send_buttons() {
   timer += 1;
   if (timer == 255) timer = 0;
 
-  if ((uart_state == SYNCED || uart_state == CHOCO_SYNCED) &&
+  if ((uart_state == SYNCED || uart_state == CHOCO_SYNCED || espnow_synced) &&
       (paired || connected)) {
     // ESP_LOGI("AAAAAAAA", "AAAAAA");
     esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x30,
@@ -1238,6 +1384,10 @@ void app_main() {
   ESP_LOGI(TAG, "setting hid device class");
 
   print_bt_address();
+
+  // Wireless (ESP-NOW) input link - runs alongside the wired UART path
+  // above; either can drive the controller.
+  espnow_link_init();
 
   // start blinking
   xTaskCreate(startBlink, "blink_task", 1024, NULL, 2, &BlinkHandle);

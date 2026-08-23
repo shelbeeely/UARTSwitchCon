@@ -1,0 +1,42 @@
+menu "UARTSwitchCon Configuration"
+
+    config UARTSWITCHCON_WIFI_SSID
+        string "WiFi SSID"
+        default ""
+        help
+            Network to join in station mode. This board doesn't need
+            internet access itself - joining the same WiFi network as the
+            C3 controller front end (ESP32-C3-Bridge or espclaw-agent) just
+            pins both radios to that network's channel, which ESP-NOW peers
+            must share. Leave empty to skip joining (esp_wifi_connect() is
+            best-effort) if you've arranged some other way to fix the
+            channel.
+
+    config UARTSWITCHCON_WIFI_PASSWORD
+        string "WiFi Password"
+        default ""
+        help
+            Password for the network above. Leave blank for an open network.
+
+    config UARTSWITCHCON_ESPNOW_PEER_MAC
+        string "Expected C3 peer MAC address (optional)"
+        default ""
+        help
+            Format AA:BB:CC:DD:EE:FF. When set, packets from any other
+            sender are dropped - a basic sanity filter, not real security
+            (MAC addresses aren't authenticated over ESP-NOW; anything in
+            radio range on the same channel could still spoof this). Leave
+            empty to accept from any sender. Read the C3's MAC from its own
+            boot log.
+
+    config UARTSWITCHCON_ESPNOW_TIMEOUT_MS
+        int "Wireless link timeout (ms)"
+        range 200 60000
+        default 1000
+        help
+            If no ESP-NOW packet arrives for this long after the link has
+            synced, buttons/sticks are reset to neutral rather than left
+            stuck in whatever state the last packet set - e.g. if the C3
+            loses power or walks out of range mid-press.
+
+endmenu

@@ -2,9 +2,9 @@
  * ESPClaw - tool/tool_switch.c
  * Lets the LLM press buttons on a Nintendo Switch via UARTSwitchCon.
  * Included directly by tool_registry.c (not a standalone TU), same as
- * tool_gpio.c. All actual work happens in hal/hal_uart_switch.c.
+ * tool_gpio.c. All actual work happens in hal/hal_espnow_switch.c.
  */
-#include "hal/hal_uart_switch.h"
+#include "hal/hal_espnow_switch.h"
 #include "util/json_util.h"
 #include "config.h"
 #include "freertos/FreeRTOS.h"
@@ -84,12 +84,12 @@ static bool tool_switch_press_button(const char *input_json, char *result_buf, s
         return false;
     }
 
-    if (hal_uart_switch_set_buttons((uint16_t)mask, true) != ESP_OK) {
-        snprintf(result_buf, result_sz, "Error: no response from WROOM-32D (check wiring)");
+    if (hal_espnow_switch_set_buttons((uint16_t)mask, true) != ESP_OK) {
+        snprintf(result_buf, result_sz, "Error: ESP-NOW link not configured (set ESPCLAW_SWITCH_ESPNOW_PEER_MAC via menuconfig)");
         return false;
     }
     vTaskDelay(pdMS_TO_TICKS(hold_ms));
-    hal_uart_switch_set_buttons((uint16_t)mask, false);
+    hal_espnow_switch_set_buttons((uint16_t)mask, false);
 
     snprintf(result_buf, result_sz, "Pressed %s for %dms", button, hold_ms);
     return true;
@@ -115,13 +115,13 @@ static bool tool_switch_move_dpad(const char *input_json, char *result_buf, size
         return false;
     }
 
-    if (hal_uart_switch_set_dpad((uint8_t)dpad) != ESP_OK) {
-        snprintf(result_buf, result_sz, "Error: no response from WROOM-32D (check wiring)");
+    if (hal_espnow_switch_set_dpad((uint8_t)dpad) != ESP_OK) {
+        snprintf(result_buf, result_sz, "Error: ESP-NOW link not configured (set ESPCLAW_SWITCH_ESPNOW_PEER_MAC via menuconfig)");
         return false;
     }
     if (dpad != SWITCH_DPAD_CENTER) {
         vTaskDelay(pdMS_TO_TICKS(hold_ms));
-        hal_uart_switch_set_dpad(SWITCH_DPAD_CENTER);
+        hal_espnow_switch_set_dpad(SWITCH_DPAD_CENTER);
     }
 
     snprintf(result_buf, result_sz, "D-pad %s for %dms", direction, hold_ms);
@@ -146,13 +146,13 @@ static bool tool_switch_move_stick(const char *input_json, char *result_buf, siz
     uint8_t sx = (uint8_t)(((x + 100) * 255) / 200);
     uint8_t sy = (uint8_t)(((y + 100) * 255) / 200);
 
-    if (hal_uart_switch_set_stick(sx, sy) != ESP_OK) {
-        snprintf(result_buf, result_sz, "Error: no response from WROOM-32D (check wiring)");
+    if (hal_espnow_switch_set_stick(sx, sy) != ESP_OK) {
+        snprintf(result_buf, result_sz, "Error: ESP-NOW link not configured (set ESPCLAW_SWITCH_ESPNOW_PEER_MAC via menuconfig)");
         return false;
     }
     if (x != 0 || y != 0) {
         vTaskDelay(pdMS_TO_TICKS(hold_ms));
-        hal_uart_switch_set_stick(128, 128);
+        hal_espnow_switch_set_stick(128, 128);
     }
 
     snprintf(result_buf, result_sz, "Stick to (%d,%d) for %dms", x, y, hold_ms);
@@ -162,15 +162,15 @@ static bool tool_switch_move_stick(const char *input_json, char *result_buf, siz
 static bool tool_switch_link_status(const char *input_json, char *result_buf, size_t result_sz)
 {
     (void)input_json;
-    bool synced = hal_uart_switch_is_synced();
+    bool synced = hal_espnow_switch_is_synced();
     if (!synced) {
         /* Poke the link once so status reflects a fresh attempt, not stale state. */
-        hal_uart_switch_resend();
-        synced = hal_uart_switch_is_synced();
+        hal_espnow_switch_resend();
+        synced = hal_espnow_switch_is_synced();
     }
     snprintf(result_buf, result_sz, synced
-             ? "Linked: WROOM-32D is responding on the UART link."
-             : "Not linked: no ACK from WROOM-32D. Check wiring, baud (19200), "
-               "and that it's running UARTSwitchCon/ESP32 firmware.");
+             ? "Linked: ESP-NOW peer configured for the WROOM-32D."
+             : "Not linked: ESPCLAW_SWITCH_ESPNOW_PEER_MAC is unset or invalid - "
+               "set it via menuconfig to the WROOM-32D's MAC address.");
     return true;
 }

@@ -8,7 +8,15 @@ This firmware emulates a Joy-Con/Pro Controller over **Bluetooth Classic (BR/EDR
 
 **ESP32-S3, ESP32-C3, ESP32-C6, and ESP32-H2 cannot run this firmware, on any board.** Their radios are BLE-only (Bluetooth Low Energy) - there is no Classic BT hardware to fall back to, so this isn't fixable in software. This applies to any board built around those chips, including the ESP32-C3-based Xteink X4. (Third-party projects like [MissionControl](https://github.com/ndeadly/MissionControl) let a *jailbroken* Switch accept non-Nintendo controllers, but as of this writing its BLE controller support is alpha/unstable and undocumented, and it doesn't change what these radios can transmit - it runs on the console, not the peripheral.)
 
-If you want to drive this from a BLE-only board anyway, pair it with a WROOM-32D over a wired UART link instead of trying to make it do Bluetooth itself - see [../ESP32-C3-Bridge](../ESP32-C3-Bridge/) for a ready-made Wi-Fi-to-UART bridge that does exactly that.
+If you want to drive this from a BLE-only board anyway (an ESP32-C3, for instance), pair it with a WROOM-32D instead of trying to make it do Bluetooth itself - see [../ESP32-C3-Bridge](../ESP32-C3-Bridge/) and [../espclaw-agent](../espclaw-agent/), both of which talk to this firmware wirelessly (no wire needed between the two boards).
+
+## Wireless (ESP-NOW) input, alongside wired UART
+
+In addition to the wired UART input described below, this firmware also listens for [ESP-NOW](https://www.espressif.com/en/solutions/low-power-solutions/esp-now) packets from a paired C3 board - see `espnow_link_init()`/`espnow_recv_cb()` in `source/firmware/main/main.c`. Both input paths run simultaneously and share the same button-mapping logic (`apply_synced_packet()`); whichever last delivered a valid packet is what's currently driving the controller. If the wireless link goes quiet for `UARTSWITCHCON_ESPNOW_TIMEOUT_MS` (default 1000ms) after syncing, it's neutralized automatically rather than left stuck.
+
+To use it: set `UARTSWITCHCON_WIFI_SSID`/`_PASSWORD` via `idf.py menuconfig` under "UARTSwitchCon Configuration" - the same network the C3 side joins (needed so both radios land on the same channel; this board doesn't need internet access from it). On boot the serial monitor logs this board's MAC address, which the C3 side needs for pairing (see `../ESP32-C3-Bridge/README.md` or `../espclaw-agent/README.md`). Optionally set `UARTSWITCHCON_ESPNOW_PEER_MAC` to the C3's MAC to reject packets from any other sender (a basic sanity filter, not real security - MAC addresses aren't authenticated over ESP-NOW).
+
+## Wired UART input
 
 Recommended UART Pins:
 

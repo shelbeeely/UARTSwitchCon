@@ -9,58 +9,49 @@ UARTSwitchCon's ESP32 firmware (`../ESP32`) emulates a Joy-Con/Pro Controller ov
 This firmware doesn't try to work around that. Instead it splits the job in two:
 
 ```
- phone/PC browser --Wi-Fi--> [ESP32-C3: this firmware] --wired UART--> [ESP32-WROOM-32D: ../ESP32 firmware] --Bluetooth Classic HID--> Nintendo Switch
+ phone/PC browser --Wi-Fi--> [ESP32-C3: this firmware] --ESP-NOW (wireless)--> [ESP32-WROOM-32D: ../ESP32 firmware] --Bluetooth Classic HID--> Nintendo Switch
 ```
 
-- The **C3** hosts a small mobile-friendly web page, and relays whatever buttons/stick position the page reports to the WROOM-32D over a wired UART link, using the exact same wire protocol as `../AVR/source/firmware/utils/client.py` (handshake, packet layout, CRC8).
-- The **WROOM-32D** runs the unmodified firmware from `../ESP32` and does 100% of the Bluetooth Classic HID work. It has no idea its commands are coming from a web page instead of a PC.
+- The **C3** hosts a small mobile-friendly web page, and relays whatever buttons/stick position the page reports to the WROOM-32D wirelessly over [ESP-NOW](https://www.espressif.com/en/solutions/low-power-solutions/esp-now) - a direct radio-to-radio link between the two ESP32 chips' WiFi hardware, no router required. The button/dpad/stick field layout matches `../AVR/source/firmware/utils/client.py`'s `BTN_*`/`A_DPAD_*` constants.
+- The **WROOM-32D** runs the (lightly modified - it now also listens for this wireless input, see `../ESP32/README.md`) firmware from `../ESP32` and does 100% of the Bluetooth Classic HID work. It has no idea its commands are coming from a web page instead of a PC.
+
+No wires between the two boards - just get them both on the same WiFi network (see Pairing below) and they find each other over ESP-NOW.
 
 This also happens to match the project's original purpose - the top-level README notes UARTSwitchCon was built for [ClubchatGames](https://github.com/nullstalgia/ClubchatGames) (chat-plays-Switch). A Wi-Fi-reachable web controller is a natural fit for that.
 
-## Wiring
+## Pairing (no wiring required)
 
-Connect the two boards directly:
+ESP-NOW needs each side to know the other's MAC address, and both radios need to land on the same WiFi channel. The simplest way to get both: **have both boards join the same WiFi network** (as station/client - neither needs internet access from it, joining just pins the channel), then cross-configure MAC addresses.
 
-| C3 pin (Kconfig-configurable, default) | WROOM-32D pin |
-|---|---|
-| TX - GPIO9 | RX - see `../ESP32/README.md` (UART2: GPIO26) |
-| RX - GPIO7 | TX - see `../ESP32/README.md` (UART2: GPIO19) |
-| GND | GND |
+1. **Flash the WROOM-32D first** (`../ESP32`, unmodified except for the wireless-input addition described in `../ESP32/README.md`). Set the same WiFi SSID/password via `idf.py menuconfig` under "UARTSwitchCon Configuration". After it boots and joins WiFi, its serial monitor logs a line like:
+   ```
+   I (1234) espnow_link_init: ESP-NOW ready. This board's MAC: aa:bb:cc:dd:ee:ff (enter this as the peer MAC on the C3 side)
+   ```
+   Note that MAC address.
+2. **Set it on the C3 side**: `idf.py menuconfig` under "UARTSwitchCon Bridge Configuration" → `UARTBRIDGE_ESPNOW_PEER_MAC` → paste the WROOM-32D's MAC.
+3. Flash the C3. Its own boot log likewise prints its MAC - optionally set that as `ESPNOW_PEER_MAC` on the WROOM-32D side too (via its own menuconfig) if you want the WROOM-32D to reject packets from any other sender; leave it blank there to accept from anyone.
 
-Use UART2 on the WROOM-32D side (GPIO19/26), not the default UART0 pins - those are usually shared with the onboard USB-serial bridge used for flashing/logs, and you don't want this link fighting with that. You'll need to change `UART_NUM`/`UART_TXD_PIN`/`UART_RXD_PIN` in `../ESP32/source/firmware/main/main.c` accordingly.
-
-**On the Xteink X4 specifically, the pin budget is tight.** Cross-checking a working community sample ([CidVonHighwind/xteink-x4-sample](https://github.com/CidVonHighwind/xteink-x4-sample)) against a reverse-engineered schematic ([sunwoods/Xteink-X4](https://github.com/sunwoods/Xteink-X4)) gives this accounting:
-
-| Pins | Used for |
-|---|---|
-| GPIO4, 5, 6, 8, 10, 21 | e-paper display (DC, RST, BUSY, SCLK, MOSI, CS) |
-| GPIO0, 1, 2, 3 | battery ADC, buttons (power + two resistor-ladder groups) |
-| GPIO7, 12 | SD card (MISO, CS - shares SCLK/MOSI with the display) |
-| GPIO18, 19 | native USB (flashing/console) |
-
-That leaves **GPIO9 as the only clearly-unclaimed pin** - and it's the boot-mode strapping pin. The defaults above use it as TX only (an output the C3 itself drives after boot completes, which is boot-safe since the chip's internal pull-up holds it in the "normal boot" state during the strapping-sample window before your code runs) paired with GPIO7 for RX, which means **giving up the SD card slot** to make this link work. If you don't use the SD card, this is a reasonable trade; if you do, you'll need to find a different pair of pins (or a different physical connection point) and update both `UARTBRIDGE_UART_TX_PIN`/`UARTBRIDGE_UART_RX_PIN` via `idf.py menuconfig`. Either way, confirm the board still boots normally with the wire connected before relying on it - I haven't been able to test this on real hardware.
-
-**On a different sealed board**, the USB port typically only exposes USB-Serial/JTAG (for flashing), not a raw UART header - you'll need to find two free, actually-broken-out GPIOs (solder pads, a debug header, or an unused button/expansion pin) and reassign the C3-side pins to match.
+If you're setting up the Xteink X4 for this, good news: since there's no wire to run, none of the board's GPIOs are needed for this link at all - the earlier pin-budget concerns (display vs. SD card vs. UART) that applied to the old wired design don't apply here.
 
 ## Building
 
 ```sh
 cd ESP32-C3-Bridge/source/firmware
 idf.py set-target esp32c3
-idf.py menuconfig   # set Wi-Fi SSID/password and UART pins under
+idf.py menuconfig   # set Wi-Fi SSID/password and the WROOM-32D's MAC under
                      # "UARTSwitchCon Bridge Configuration"
 idf.py build
 idf.py -p /dev/ttyUSB0 flash monitor
 ```
 
-On boot the C3 joins your Wi-Fi network (station mode, so it's reachable by anyone else on your LAN - e.g. a chat bot), then serves the controller page at its IP address on port 80. The serial monitor logs the IP it got via DHCP.
+On boot the C3 joins your Wi-Fi network (station mode, so it's reachable by anyone else on your LAN - e.g. a chat bot), then serves the controller page at its IP address on port 80. The serial monitor logs the IP it got via DHCP, and separately its own MAC address for ESP-NOW pairing (see above).
 
 ## Using it
 
-1. Flash `../ESP32` (unmodified) onto the WROOM-32D and wire it up per above.
-2. Flash this firmware onto the C3.
+1. Flash `../ESP32` onto the WROOM-32D and pair it per above.
+2. Flash this firmware onto the C3, configured with the WROOM-32D's MAC.
 3. Open `http://<c3-ip-address>/` in a browser (phone or PC).
-4. Hold/drag the on-screen buttons and stick. The page posts the current state to the C3 every 50ms; the C3 forwards it to the WROOM-32D over UART, which drives the Switch.
+4. Hold/drag the on-screen buttons and stick. The page posts the current state to the C3 every 50ms; the C3 forwards it to the WROOM-32D over ESP-NOW, which drives the Switch.
 
 The controller state (buttons, D-pad, left stick) uses the same bit layout as `client.py`'s `BTN_*`/`A_DPAD_*` constants, so if you want to drive it from something other than the bundled web page (a chat bot, a game controller on a PC, etc.), you can `POST` the same JSON shape directly to `/input`:
 
@@ -72,4 +63,4 @@ The controller state (buttons, D-pad, left stick) uses the same bit layout as `c
 
 ## What this firmware does *not* do
 
-It never touches Bluetooth. All Switch pairing, HID reports, and protocol quirks live entirely in `../ESP32`. If that firmware or the Switch-side protocol changes, this bridge doesn't need to know - it only ever speaks the UART wire format.
+It never touches Bluetooth. All Switch pairing, HID reports, and protocol quirks live entirely in `../ESP32`. If that firmware or the Switch-side protocol changes, this bridge doesn't need to know - it only ever speaks the small ESP-NOW packet format.
