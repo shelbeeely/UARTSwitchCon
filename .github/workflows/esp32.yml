@@ -1,4 +1,4 @@
-name: ESP32 firmware
+name: PiShock 2023 firmware
 
 on: [push, pull_request, workflow_dispatch]
 
@@ -7,9 +7,7 @@ permissions:
 
 jobs:
   build:
-    strategy:
-      matrix:
-        board: [esp32-wroom-32d, pishock-2023]
+    name: Build PiShock 2023
     runs-on: ubuntu-24.04
     container: ubuntu:20.04
     env:
@@ -36,20 +34,18 @@ jobs:
           python -m pip install pyserial==3.5 future==0.18.3 cryptography==3.3.2 pyparsing==2.3.1 pyelftools==0.27
       - name: Build firmware
         working-directory: ESP32/source/firmware
-        run: make -j2 all BOARD=${{ matrix.board }}
+        run: make -j2 all BOARD=pishock-2023
       - uses: actions/upload-artifact@v6
         with:
-          name: ${{ matrix.board }}
+          name: pishock-2023
           if-no-files-found: error
           path: |
             ESP32/source/firmware/build/OpenSwitchPad.bin
             ESP32/source/firmware/build/bootloader/bootloader.bin
             ESP32/source/firmware/build/partitions*.bin
       - name: Package the web installer firmware
-        if: matrix.board == 'pishock-2023'
         run: python3 tools/package_web.py pages "$GITHUB_SHA"
       - uses: actions/upload-artifact@v6
-        if: matrix.board == 'pishock-2023'
         with:
           name: web-installer-files
           path: pages
