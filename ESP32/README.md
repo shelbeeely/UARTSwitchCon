@@ -33,3 +33,34 @@ You're gonna need some binaries,
 [https://docs.espressif.com/projects/esp-idf/en/release-v3.0/get-started/linux-setup.html](https://docs.espressif.com/projects/esp-idf/en/release-v3.0/get-started/linux-setup.html) 
 
 Look at `add_path.sh` in my fork if you get tired of the original not working.
+
+## ESP32-WROOM-32D quick start
+
+The WROOM-32D uses the original ESP32 Bluetooth Classic firmware. On a
+development board with a USB-to-UART bridge, connect that USB port to your
+computer. The Switch connects wirelessly. A bare module requires an external
+3.3 V UART adapter and a suitable power supply.
+
+The **ESP32 firmware** Actions workflow builds the default Left Joy-Con profile
+with the patched ESP-IDF revision and its matching Xtensa toolchain. With that
+same build environment, run `make flash ESPPORT=/dev/ttyUSB0` from
+`ESP32/source/firmware` to use the offsets from the checked-in configuration.
+
+Open **Controllers → Change Grip/Order** on the Switch and reset the ESP32.
+After pairing, reset the ESP32 before starting a fresh serial smoke test.
+From the repository root run:
+
+```sh
+python -m pip install pyserial
+python tools/switchcon_smoke.py /dev/ttyUSB0
+python tools/switchcon_smoke.py /dev/ttyUSB0 --tap-a
+```
+
+Use your board's serial port, such as `COM5` on Windows. Reset the board between
+commands because the firmware expects a fresh handshake. The optional tap
+uses the legacy sideways-controller mapping. Check the mapped press and
+release in the Switch's controller button test. A report acknowledgement
+indicates firmware activity and may arrive independently of a specific packet.
+
+The workflow uses the legacy patched SDK as a build baseline. Record your
+console model and system version when reporting pairing or reconnect results.
