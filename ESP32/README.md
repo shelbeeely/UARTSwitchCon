@@ -176,3 +176,24 @@ the same Switch pairing action as the web button. Open **Change Grip/Order**
 on the Switch first. Holding SW2 while resetting with SW1 still enters the
 ESP32 download bootloader. A release after startup is required before a long
 press can trigger pairing.
+
+### Wi-Fi firmware updates
+
+Install the OTA-capable build once over USB. The migration writes the
+bootloader at `0x1000`, `partitions_pishock_ota.bin` at `0x10000`,
+`ota_data_initial.bin` at `0x18000`, and `OpenSwitchPad.bin` at `0x20000`.
+The previous UARTSwitchCon settings partition keeps its address and size.
+Use all four files from the same build. The Pages installer selects them
+automatically.
+
+Join home Wi-Fi and open **Firmware updates** on the device page. Tap
+**Check for updates** and **Install update**. Your browser downloads the
+PiShock application from GitHub Pages and uploads it to the board. With no
+internet connection, choose an already downloaded OTA-capable
+`OpenSwitchPad.bin` in the same section. Keep the unit powered until it
+reboots.
+
+The updater validates the app and writes the inactive slot before selecting
+it. The bootloader can return to the previous app if a pending update resets
+before the web server initializes. Use firmware from this project on a
+trusted local network. This build checks the ESP image and project metadata.

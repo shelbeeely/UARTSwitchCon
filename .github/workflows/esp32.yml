@@ -43,6 +43,7 @@ jobs:
             ESP32/source/firmware/build/OpenSwitchPad.bin
             ESP32/source/firmware/build/bootloader/bootloader.bin
             ESP32/source/firmware/build/partitions*.bin
+            ESP32/source/firmware/build/ota_data_initial.bin
       - name: Package the web installer firmware
         run: python3 tools/package_web.py pages "$GITHUB_SHA"
       - uses: actions/upload-artifact@v6

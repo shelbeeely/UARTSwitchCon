@@ -4,9 +4,12 @@
 #include "esp_event_loop.h"
 #include "esp_http_server.h"
 #include "esp_wifi.h"
+#include "esp_ota_ops.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/timers.h"
+#include "freertos/task.h"
 #include "mdns.h"
 #include "tcpip_adapter.h"
 
@@ -113,10 +116,11 @@ static esp_err_t network_status(httpd_req_t *req) {
   wifi_config_t config;
   bool saved = esp_wifi_get_config(ESP_IF_WIFI_STA, &config) == ESP_OK &&
       config.sta.ssid[0];
-  char response[128];
+  char response[192];
   snprintf(response, sizeof(response),
-           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"paired\":%s}",
+           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s}",
            ip, hostname, saved ? "true" : "false",
+           esp_ota_get_app_description()->version,
            phone_switch_connected() ? "true" : "false");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_type(req, "application/json");
@@ -163,6 +167,56 @@ static esp_err_t pair_switch(httpd_req_t *req) {
   return httpd_resp_send(req, "", 0);
 }
 
+static esp_err_t install_update(httpd_req_t *req) {
+  const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
+  if (!management_request(req) || !target ||
+      req->content_len < 4096 || req->content_len > target->size) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid PiShock firmware upload");
+  }
+  uint8_t buffer[1024];
+  size_t remaining = req->content_len;
+  size_t count = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+  if (!read_body(req, buffer, count)) return ESP_FAIL;
+
+  // ESP images begin with the image and first segment headers, then app metadata.
+  esp_app_desc_t image;
+  memcpy(&image, buffer + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t),
+         sizeof(image));
+  const esp_app_desc_t *running = esp_ota_get_app_description();
+  if (buffer[0] != ESP_IMAGE_HEADER_MAGIC || image.magic_word != ESP_APP_DESC_MAGIC_WORD ||
+      strncmp(image.project_name, running->project_name, sizeof(image.project_name)) ||
+      strncmp(image.version, "pishock-ota-", sizeof("pishock-ota-") - 1)) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Select an OTA-enabled UARTSwitchCon app image");
+  }
+
+  esp_ota_handle_t update;
+  if (esp_ota_begin(target, remaining, &update) != ESP_OK) {
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not open inactive firmware slot");
+  }
+  esp_err_t result = ESP_OK;
+  for (;;) {
+    result = esp_ota_write(update, buffer, count);
+    if (result != ESP_OK) break;
+    remaining -= count;
+    if (!remaining) break;
+    count = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+    if (!read_body(req, buffer, count)) {
+      result = ESP_FAIL;
+      break;
+    }
+  }
+  // This SDK releases the update handle in esp_ota_end even on failure.
+  esp_err_t verification = esp_ota_end(update);
+  if (result != ESP_OK || verification != ESP_OK ||
+      esp_ota_set_boot_partition(target) != ESP_OK) {
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Update failed. Running firmware was kept");
+  }
+  httpd_resp_send(req, "", 0);
+  vTaskDelay(pdMS_TO_TICKS(500));
+  esp_restart();
+  return ESP_OK;
+}
+
 void phone_start(void) {
   input_queue = xQueueCreate(1, 3);
   reconnect_timer = xTimerCreate("join-wifi", pdMS_TO_TICKS(4000), pdFALSE, NULL, reconnect);
@@ -196,6 +250,7 @@ void phone_start(void) {
 
   httpd_handle_t server = NULL;
   httpd_config_t http = HTTPD_DEFAULT_CONFIG();
+  http.stack_size = 6144;
   http.recv_wait_timeout = 1;
   http.send_wait_timeout = 1;
   ESP_ERROR_CHECK(httpd_start(&server, &http));
@@ -220,5 +275,12 @@ void phone_start(void) {
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &status));
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &wifi));
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &pair));
+  const httpd_uri_t update = {.uri = "/update", .method = HTTP_POST, .handler = install_update};
+  ESP_ERROR_CHECK(httpd_register_uri_handler(server, &update));
+  esp_ota_img_states_t state;
+  if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+      state == ESP_OTA_IMG_PENDING_VERIFY) {
+    ESP_ERROR_CHECK(esp_ota_mark_app_valid_cancel_rollback());
+  }
 }
 #endif

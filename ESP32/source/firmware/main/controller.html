@@ -91,6 +91,15 @@ If the console asks, press and hold L + R below.</p>
   <button data-face="48">L + R</button>
 </div>
 </details>
+<details>
+<summary>Firmware updates</summary>
+<p id="update-status" role="status">Connect the PiShock and phone to home Wi-Fi to check GitHub.</p>
+<div class="row">
+  <button id="check-update">Check for updates</button>
+  <button id="install-update" disabled>Install update</button>
+</div>
+<label>Or choose an OTA firmware file<input id="update-file" type="file" accept=".bin"></label>
+</details>
 </main>
 <script>
 const held = new Map();
@@ -465,6 +474,74 @@ pair.addEventListener('click', async () => {
 });
 settings.addEventListener('toggle', () => { if (settings.open) updateSettings(); });
 setInterval(() => { if (settings.open && !document.hidden) updateSettings(); }, 4000);
+
+const updateSite = 'https://shelbeeely.github.io/UARTSwitchCon/';
+const updateStatus = document.querySelector('#update-status');
+const checkUpdate = document.querySelector('#check-update');
+const installUpdate = document.querySelector('#install-update');
+const updateFile = document.querySelector('#update-file');
+let availableVersion;
+
+function updateInstallButton() {
+  installUpdate.disabled = !availableVersion && !updateFile.files.length;
+}
+
+async function loadUpdateResource(url, timeout) {
+  const response = await fetch(url, {cache: 'no-store', signal: AbortSignal.timeout(timeout)});
+  if (!response.ok) throw new Error('Update information or file is unavailable.');
+  return response;
+}
+
+checkUpdate.addEventListener('click', async () => {
+  checkUpdate.disabled = installUpdate.disabled = true;
+  availableVersion = undefined;
+  updateStatus.textContent = 'Checking GitHub…';
+  try {
+    const [current, latest] = await Promise.all([
+      loadUpdateResource('/status', 3000).then(response => response.json()),
+      loadUpdateResource(updateSite + 'manifest.json', 10000).then(response => response.json())
+    ]);
+    if (latest.ota !== 'pishock-ota-v1' || !/^[0-9a-f]{12}$/.test(latest.version)) {
+      throw new Error('GitHub has no compatible PiShock OTA build yet.');
+    }
+    if (current.version === 'pishock-ota-' + latest.version) {
+      updateStatus.textContent = `Firmware ${latest.version} is current.`;
+    } else {
+      availableVersion = latest.version;
+      updateStatus.textContent = `Installed ${current.version}. GitHub has ${latest.version}.`;
+    }
+  } catch (error) {
+    updateStatus.textContent = error.message;
+  } finally {
+    checkUpdate.disabled = false;
+    updateInstallButton();
+  }
+});
+
+updateFile.addEventListener('change', updateInstallButton);
+installUpdate.addEventListener('click', async () => {
+  checkUpdate.disabled = installUpdate.disabled = updateFile.disabled = true;
+  try {
+    const file = updateFile.files[0];
+    updateStatus.textContent = file ? 'Preparing firmware…' : 'Downloading firmware from GitHub…';
+    const firmware = file || await loadUpdateResource(
+      `${updateSite}OpenSwitchPad.bin?v=${availableVersion}`, 30000
+    ).then(response => response.blob());
+    releaseAll();
+    await pending;
+    updateStatus.textContent = 'Writing the inactive firmware slot. Keep the PiShock powered.';
+    const response = await fetch('/update', {
+      method: 'POST', body: firmware, headers: {'X-UARTSwitchCon': '1'},
+      redirect: 'error', signal: AbortSignal.timeout(120000)
+    });
+    if (!response.ok) throw new Error(await response.text());
+    updateStatus.textContent = 'Update accepted. The PiShock is rebooting. Reopen this page in a few seconds.';
+  } catch (error) {
+    updateStatus.textContent = error.message;
+    checkUpdate.disabled = updateFile.disabled = false;
+    updateInstallButton();
+  }
+});
 
 document.querySelector('#release').addEventListener('click', releaseAll);
 window.addEventListener('blur', releaseAll);
