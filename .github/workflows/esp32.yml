@@ -19,7 +19,7 @@ jobs:
       - name: Install build prerequisites
         run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git make gcc g++ flex bison gperf libncurses5 python2 xz-utils
+          DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git make gcc g++ flex bison gperf libncurses5 python2 python3 xz-utils
       - uses: actions/checkout@v4
       - name: Install patched ESP-IDF and toolchain
         run: |
@@ -44,3 +44,54 @@ jobs:
             ESP32/source/firmware/build/OpenSwitchPad.bin
             ESP32/source/firmware/build/bootloader/bootloader.bin
             ESP32/source/firmware/build/partitions*.bin
+      - name: Package the web installer firmware
+        if: matrix.board == 'pishock-2023'
+        run: python3 tools/package_web.py pages "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        if: matrix.board == 'pishock-2023'
+        with:
+          name: web-installer-files
+          path: pages
+          if-no-files-found: error
+
+  installer:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-installer-files
+          path: pages
+      - uses: actions/checkout@v4
+        with:
+          repository: espressif/esptool-js
+          ref: c3610b39e539bb04c69c824d9fe763ae50a0add7
+          path: esptool-js
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Bundle Espressif's WebUSB flasher
+        working-directory: esptool-js
+        run: |
+          npm ci
+          cp bundle.js ../pages/esptool.js
+          cp LICENSE ../pages/esptool-LICENSE
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    needs: installer
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v5
+      - uses: actions/deploy-pages@v4
+        id: publish
