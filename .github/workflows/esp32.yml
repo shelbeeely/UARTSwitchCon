@@ -20,7 +20,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git make gcc g++ flex bison gperf libncurses5 python2 python3 xz-utils
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install patched ESP-IDF and toolchain
         run: |
           git init "$IDF_PATH"
@@ -37,7 +37,7 @@ jobs:
       - name: Build firmware
         working-directory: ESP32/source/firmware
         run: make -j2 all BOARD=${{ matrix.board }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ${{ matrix.board }}
           if-no-files-found: error
@@ -48,7 +48,7 @@ jobs:
       - name: Package the web installer firmware
         if: matrix.board == 'pishock-2023'
         run: python3 tools/package_web.py pages "$GITHUB_SHA"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: matrix.board == 'pishock-2023'
         with:
           name: web-installer-files
@@ -59,17 +59,17 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: web-installer-files
           path: pages
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: espressif/esptool-js
           ref: c3610b39e539bb04c69c824d9fe763ae50a0add7
           path: esptool-js
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
       - name: Bundle Espressif's WebUSB flasher
@@ -114,7 +114,7 @@ jobs:
           npm ci
           cp bundle.js ../pages/esptool.js
           cp LICENSE ../pages/esptool-LICENSE
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: pages
 
@@ -129,6 +129,6 @@ jobs:
       name: github-pages
       url: ${{ steps.publish.outputs.page_url }}
     steps:
-      - uses: actions/configure-pages@v5
-      - uses: actions/deploy-pages@v4
+      - uses: actions/configure-pages@v6
+      - uses: actions/deploy-pages@v5
         id: publish
