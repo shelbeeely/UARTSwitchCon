@@ -108,3 +108,24 @@ Switch. On your phone, join the WPA2 network `UARTSwitchCon` with password
 `http://192.168.4.1/`. The network accepts one station and the page runs
 entirely on the board. Use it in a trusted area since the default password is
 public. The firmware releases held inputs after about 350 ms without updates.
+
+### Import game button cheats
+
+In the phone controller, open **Game cheats and macros**, then paste a list
+or upload a plain-text file. Use one sequence per line. Prefix a sequence
+with a descriptive name and a colon to identify it later.
+
+```text
+Game / Example: UP UP DOWN DOWN LEFT RIGHT LEFT RIGHT B A
+Game / Timed example: L+R@250 WAIT@500 A
+```
+
+Use the on-screen controller button names or UP, DOWN, LEFT, RIGHT, PLUS,
+and MINUS. Separate simultaneous buttons with a plus sign. Add `@75` through
+`@5000` to override the default 100 ms duration. WAIT inserts a neutral delay.
+The player adds a short release between presses, including repeats of the
+same button. Select a saved sequence and tap **Play sequence** when the game
+is ready to receive it. **Stop sequence**, **Release all**, manual input, or
+leaving the tab cancels playback. Imports are stored in this browser for the
+local controller page. The importer accepts controller inputs only. Cheat
+formats that modify game memory cannot be replayed by the controller.
