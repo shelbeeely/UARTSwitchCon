@@ -11,6 +11,8 @@
 #include "tcpip_adapter.h"
 
 extern const char controller_html[] asm("_binary_controller_html_start");
+extern const char vice_city_txt[] asm("_binary_vice_city_txt_start");
+extern const char san_andreas_txt[] asm("_binary_san_andreas_txt_start");
 static QueueHandle_t input_queue;
 static TimerHandle_t reconnect_timer;
 static char hostname[24] = "uartswitchcon";
@@ -51,6 +53,11 @@ static bool management_request(httpd_req_t *req) {
       !strcmp(marker, "1");
 }
 
+
+static esp_err_t show_cheats(httpd_req_t *req) {
+  httpd_resp_set_type(req, "text/plain; charset=utf-8");
+  return httpd_resp_send(req, req->user_ctx, HTTPD_RESP_USE_STRLEN);
+}
 
 static esp_err_t show_controller(httpd_req_t *req) {
   if (!local_request(req)) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid host");
@@ -196,6 +203,17 @@ void phone_start(void) {
   const httpd_uri_t input = {.uri = "/input", .method = HTTP_POST, .handler = receive_input};
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &page));
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &input));
+  const httpd_uri_t vice_city = {
+    .uri = "/vice-city.txt", .method = HTTP_GET, .handler = show_cheats,
+    .user_ctx = (void *)vice_city_txt,
+  };
+  const httpd_uri_t san_andreas = {
+    .uri = "/san-andreas.txt", .method = HTTP_GET, .handler = show_cheats,
+    .user_ctx = (void *)san_andreas_txt,
+  };
+  ESP_ERROR_CHECK(httpd_register_uri_handler(server, &vice_city));
+  ESP_ERROR_CHECK(httpd_register_uri_handler(server, &san_andreas));
+
   const httpd_uri_t status = {.uri = "/status", .method = HTTP_GET, .handler = network_status};
   const httpd_uri_t wifi = {.uri = "/wifi", .method = HTTP_POST, .handler = save_network};
   const httpd_uri_t pair = {.uri = "/pair", .method = HTTP_POST, .handler = pair_switch};

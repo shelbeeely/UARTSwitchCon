@@ -1,0 +1,67 @@
+San Andreas / Health, Armor, and Money ($250,000): R ZR L B LEFT DOWN RIGHT UP LEFT DOWN RIGHT UP
+San Andreas / Infinite Ammo: L R Y R LEFT ZR R LEFT Y DOWN L L
+San Andreas / Weapons 1: R ZR L ZR LEFT DOWN RIGHT UP LEFT DOWN RIGHT UP
+San Andreas / Weapons 2: R ZR L ZR LEFT DOWN RIGHT UP LEFT DOWN DOWN LEFT
+San Andreas / Weapons 3: R ZR L ZR LEFT DOWN RIGHT UP LEFT DOWN DOWN DOWN
+San Andreas / Wanted Level Down: R R A ZR UP DOWN UP DOWN UP DOWN
+San Andreas / Wanted Level Up: R R A ZR LEFT RIGHT LEFT RIGHT LEFT RIGHT
+San Andreas / Lock Wanted Level: A RIGHT A RIGHT LEFT Y X UP
+San Andreas / Maximum Wanted Level: A RIGHT A RIGHT LEFT Y B DOWN
+San Andreas / Pedestrian Riot: DOWN LEFT UP LEFT B ZR R ZL L
+San Andreas / Chaos Mode: ZL RIGHT L X RIGHT RIGHT R L RIGHT L L L
+San Andreas / Bounty on Your Head: DOWN UP UP UP B ZR R ZL ZL
+San Andreas / Pedestrians Attack (With Guns): B L UP Y DOWN B ZL X DOWN R L L
+San Andreas / Pedestrians Have Weapons: ZR R B X B X UP DOWN
+San Andreas / All Pedestrians Are Elvis: L A X L L Y ZL UP DOWN LEFT
+San Andreas / Beach Party Mode: UP UP DOWN DOWN Y A L R X DOWN
+San Andreas / Funhouse Theme: X X L Y Y A Y DOWN A
+San Andreas / Mega Jump: UP UP X X UP UP LEFT RIGHT Y ZR ZR
+San Andreas / Spawn Rhino Tank: A A L A A A L ZL R X A X
+San Andreas / Spawn Jetpack: L ZL R ZR UP DOWN LEFT RIGHT L ZL R ZR UP DOWN LEFT RIGHT
+San Andreas / Spawn Hydra: X X Y A B L L DOWN UP
+San Andreas / Spawn Hunter: A B L A A L A R ZR ZL L L
+San Andreas / Spawn Stunt Plane: A UP L ZL DOWN R L L LEFT LEFT B X
+San Andreas / Spawn Bloodring Banger: DOWN R A ZL ZL B R L LEFT LEFT
+San Andreas / Spawn Vortex Hovercraft: X X Y A B L ZL DOWN DOWN
+San Andreas / Spawn Parachute: LEFT RIGHT L ZL R ZR ZR UP DOWN RIGHT L
+San Andreas / Spawn Monster: RIGHT UP R R R DOWN X X B A L L
+San Andreas / Spawn Hotring Racer #1: R A ZR RIGHT L ZL B B Y R
+San Andreas / Spawn Hotring Racer #2: ZR L A RIGHT L R RIGHT UP A ZR
+San Andreas / Spawn Romero: DOWN ZR DOWN R ZL LEFT R L LEFT RIGHT
+San Andreas / Spawn Stretch: ZR UP ZL LEFT LEFT R L A RIGHT
+San Andreas / Spawn Trashmaster: A R A R LEFT LEFT R L A RIGHT
+San Andreas / Spawn Caddy: A L UP R ZL B R L A B
+San Andreas / Spawn Quad: LEFT LEFT DOWN DOWN UP UP Y A X R ZR
+San Andreas / Spawn Dozer: ZR L L RIGHT RIGHT UP UP B L LEFT
+San Andreas / Max Muscle: X UP UP LEFT RIGHT Y A LEFT
+San Andreas / Max Fat: X UP UP LEFT RIGHT Y A DOWN
+San Andreas / Minimum Muscle and Fat: X UP UP LEFT RIGHT Y A RIGHT
+San Andreas / Infinite Lung Capacity: DOWN LEFT L DOWN DOWN ZR DOWN ZL DOWN
+San Andreas / Maximum Respect: L R X DOWN ZR B L UP ZL ZL L L
+San Andreas / Hitman Level For All Weapons: DOWN Y B LEFT R ZR LEFT DOWN DOWN L L L
+San Andreas / Gang Control: ZL UP R R LEFT R R ZR RIGHT DOWN
+San Andreas / Recruit Anyone (Pistol): DOWN Y UP ZR ZR UP RIGHT RIGHT UP
+San Andreas / Always 9 PM: LEFT LEFT ZL R RIGHT Y Y L ZL B
+San Andreas / Slow Motion: X UP RIGHT DOWN Y ZR R
+San Andreas / Fast Motion: X UP RIGHT DOWN ZL L Y
+San Andreas / Faster Clock: A A L Y L Y Y Y L X A X
+San Andreas / Cloudy Weather: ZL DOWN DOWN LEFT Y LEFT ZR Y B R L L
+San Andreas / Foggy Weather: ZR B L L ZL ZL ZL B
+San Andreas / Stormy Weather: ZR B L L ZL ZL ZL A
+San Andreas / Sunny Weather: ZR B L L ZL ZL ZL Y
+San Andreas / Very Sunny Weather: ZR B L L ZL ZL ZL DOWN
+San Andreas / Sandstorm: UP DOWN L L ZL ZL L ZL R ZR
+San Andreas / Blow Up All Cars: ZR ZL R L ZL ZR Y X A X ZL L
+San Andreas / Traffic Lights Stay Green: RIGHT R UP ZL ZL LEFT R L R R
+San Andreas / Aggressive Traffic: ZR A R ZL LEFT R L ZR ZL
+San Andreas / Increase Car Speed: RIGHT R UP ZL ZL LEFT R L R R
+San Andreas / All Cars Have Nitrous: LEFT X R L UP Y X DOWN A ZL L L
+San Andreas / Flying Boats: ZR A UP L RIGHT R RIGHT UP Y X
+San Andreas / Drive on Water: RIGHT ZR A R ZL Y R ZR
+San Andreas / Perfect Vehicle Handling: X R R LEFT R L ZR L
+San Andreas / Super Bunny Hop: X Y A A Y A A L ZL ZL R ZR
+San Andreas / Reduced Traffic: B DOWN UP ZR DOWN X L X LEFT
+San Andreas / Pink Cars: A L DOWN ZL LEFT B R L RIGHT A
+San Andreas / Black Cars: A ZL UP R LEFT B R L LEFT A
+San Andreas / Sports Cars: UP L R UP RIGHT UP B ZL B L
+San Andreas / Junk Cars: ZL RIGHT L UP B L ZL ZR R L L L

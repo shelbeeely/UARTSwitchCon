@@ -41,7 +41,11 @@
 #define JOYCON_L 0x01
 #define JOYCON_R 0x02
 
+#ifdef UARTSWITCHCON_PRO_CONTROLLER
+#define CONTROLLER_TYPE PRO_CON
+#else
 #define CONTROLLER_TYPE JOYCON_L
+#endif
 
 // Buttons and sticks
 #define A_DPAD_CENTER 0x08
@@ -235,7 +239,8 @@ static void uart_task() {
       phone_active = received;
       phone_reports_enabled = true;
       last_input = xTaskGetTickCount();
-      uart_state = SYNCED;
+      // Pro Controller web inputs use the exact button mapping.
+      uart_state = CONTROLLER_TYPE == PRO_CON ? CHOCO_SYNCED : SYNCED;
       memcpy(uart_data, input, sizeof(input));
       memset(uart_data + 3, 128, 4);
       uart_data[7] = 0;

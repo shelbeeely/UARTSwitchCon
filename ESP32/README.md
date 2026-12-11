@@ -41,7 +41,7 @@ development board with a USB-to-UART bridge, connect that USB port to your
 computer. The Switch connects wirelessly. A bare module requires an external
 3.3 V UART adapter and a suitable power supply.
 
-The **ESP32 firmware** Actions workflow builds the default Left Joy-Con profile
+The **ESP32 firmware** Actions workflow builds the default controller profile
 with the patched ESP-IDF revision and its matching Xtensa toolchain. With that
 same build environment, run `make flash ESPPORT=/dev/ttyUSB0` from
 `ESP32/source/firmware` to use the offsets from the checked-in configuration.
@@ -109,6 +109,50 @@ Switch. On your phone, join the WPA2 network `UARTSwitchCon` with password
 entirely on the board. Use it in a trusted area since the default password is
 public. The firmware releases held inputs after about 350 ms without updates.
 
+### Import game button cheats
+
+In the phone controller, open **Game cheats and macros**, then paste a list
+or upload a plain-text file. Use one sequence per line. Prefix a sequence
+with a descriptive name and a colon to identify it later.
+
+```text
+Game / Example: UP UP DOWN DOWN LEFT RIGHT LEFT RIGHT B A
+Game / Timed example: L+R@250 WAIT@500 A
+```
+
+Use the on-screen controller button names or UP, DOWN, LEFT, RIGHT, PLUS,
+and MINUS. Separate simultaneous buttons with a plus sign. Add `@75` through
+`@5000` to override the default 100 ms duration. WAIT inserts a neutral delay.
+The player adds a short release between presses, including repeats of the
+same button. Select a saved sequence and tap **Play sequence** when the game
+is ready to receive it. **Stop sequence**, **Release all**, manual input, or
+leaving the tab cancels playback. Imports are stored in this browser for the
+local controller page. The importer accepts controller inputs only. Cheat
+formats that modify game memory cannot be replayed by the controller.
+
+### Built-in GTA Vice City cheats
+
+The PiShock cheat build pairs as a **Pro Controller** so D-pad and all four
+shoulder buttons retain their individual inputs. After installing the build,
+open **Controllers → Change Grip/Order**, pair the Pro Controller, and use
+**L + R** if the console prompts for it. In the controller page, open
+**Game cheats and macros**, choose a cheat under **Built in · GTA Vice City**,
+and tap **Play sequence** during gameplay. No import or internet connection
+is needed. The built-in list and your browser's imported sequences coexist.
+
+The included list preserves the supplied Switch sequences. Missing separators
+in Full Health, Full Body Armor, and Quick Clock are interpreted as individual
+presses. The supplied Hotring Racer 1 and 2 entries use identical inputs.
+
+San Andreas also includes 67 presets from the supplied Switch list. Entries
+marked confirmed nonworking were omitted. Spawn Hunter treats the missing
+separator between R and ZR as two presses.
+
+Both games have curated groups alongside the individual cheats. Select a group
+to preview its order, then play it during gameplay. An 800 ms neutral pause
+separates each code. The group sends controller inputs and cannot confirm
+whether the game accepted each code.
+
 ### Join home Wi-Fi and pair from the controller page
 
 1. Join the UARTSwitchCon hotspot and open `http://192.168.4.1/`.
@@ -118,7 +162,7 @@ public. The firmware releases held inputs after about 350 ms without updates.
    open the displayed `.local` hostname or numeric IP. The numeric address
    also works on networks or clients without mDNS.
 4. On the Switch, open **Controllers → Change Grip/Order**. On the controller
-   page, tap **Pair Switch**, then use **SL + SR** if prompted. Pair Switch
+   page, tap **Pair Switch**, then use **L + R** if prompted. Pair Switch
    disconnects an existing controller session to let the device advertise again.
 
 The hotspot stays enabled for recovery, including after invalid credentials.
