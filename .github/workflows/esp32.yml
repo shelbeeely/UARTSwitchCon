@@ -7,6 +7,9 @@ permissions:
 
 jobs:
   build:
+    strategy:
+      matrix:
+        board: [esp32-wroom-32d, pishock-2023]
     runs-on: ubuntu-24.04
     container: ubuntu:20.04
     env:
@@ -32,10 +35,10 @@ jobs:
           python -m pip install pyserial==3.5 future==0.18.3 cryptography==3.3.2 pyparsing==2.3.1 pyelftools==0.27
       - name: Build firmware
         working-directory: ESP32/source/firmware
-        run: make -j2 all
+        run: make -j2 all BOARD=${{ matrix.board }}
       - uses: actions/upload-artifact@v4
         with:
-          name: esp32-wroom-32d
+          name: ${{ matrix.board }}
           if-no-files-found: error
           path: |
             ESP32/source/firmware/build/OpenSwitchPad.bin
