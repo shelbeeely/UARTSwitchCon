@@ -169,11 +169,44 @@ void send_byte(uint8_t data) {
   ESP_LOGI("uart out", "%X", data);
 }
 
+#ifdef UARTSWITCHCON_PHONE
+static bool phone_reports_enabled;
+void phone_start(void);
+bool phone_read(uint8_t input[3]);
+#endif
+
 static void uart_task() {
+#ifdef UARTSWITCHCON_PHONE
+  bool phone_active = false;
+  TickType_t last_input = 0;
+  State_t serial_state = OUT_OF_SYNC;
+#endif
   ESP_LOGI("hi", "Hi from core %d!. uart_task\n", xPortGetCoreID());
   // uart_flush(UART_NUM);
   while (1) {
     int len = uart_read_bytes(UART_NUM, uart_data, BUF_SIZE, portTICK_RATE_MS);
+#ifdef UARTSWITCHCON_PHONE
+    uint8_t input[3] = {0, 0, A_DPAD_CENTER};
+    bool received = phone_read(input);
+    bool expired = phone_active &&
+        (xTaskGetTickCount() - last_input >= pdMS_TO_TICKS(350));
+    if (received || expired) {
+      if (!phone_active) serial_state = uart_state;
+      phone_active = received;
+      phone_reports_enabled = true;
+      last_input = xTaskGetTickCount();
+      uart_state = SYNCED;
+      memcpy(uart_data, input, sizeof(input));
+      memset(uart_data + 3, 128, 4);
+      uart_data[7] = 0;
+      uint8_t crc = 0;
+      for (int i = 0; i < 8; i++) crc = crc8_ccitt_update(crc, uart_data[i]);
+      uart_data[8] = crc;
+      len = 9;
+    } else if (phone_active) {
+      len = 0;
+    }
+#endif
 
     if (len > 0) {
       ESP_LOGI("uart in", "length: %d - %X", len, uart_data[0]);
@@ -560,6 +593,9 @@ static void uart_task() {
         (cy_send != 128 && cy_send != 127))
       ESP_LOGI("debug", "lx: %d, ly: %d, cx: %d, cy: %d\n", lx_send, ly_send,
                cx_send, cy_send);
+#ifdef UARTSWITCHCON_PHONE
+    if (expired && !received) uart_state = serial_state;
+#endif
   }
   // ESP_LOGI("SNES", "but1: %d, but2: %d, but3: %d, upper: %d, lower: %d\n",
   //          but1_send, but2_send, but3_send, upper, lower);
@@ -597,8 +633,11 @@ void send_buttons() {
   timer += 1;
   if (timer == 255) timer = 0;
 
-  if ((uart_state == SYNCED || uart_state == CHOCO_SYNCED) &&
-      (paired || connected)) {
+  bool reports_enabled = uart_state == SYNCED || uart_state == CHOCO_SYNCED;
+#ifdef UARTSWITCHCON_PHONE
+  reports_enabled = reports_enabled || phone_reports_enabled;
+#endif
+  if (reports_enabled && (paired || connected)) {
     // ESP_LOGI("AAAAAAAA", "AAAAAA");
     esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x30,
                                sizeof(report30), report30);
@@ -1267,6 +1306,9 @@ void app_main() {
   //xTaskCreatePinnedToCore(send_task, "send_task", 2048, NULL, 2,
   //                            &SendingHandle, 0);
 
+#ifdef UARTSWITCHCON_PHONE
+  phone_start();
+#endif
   // esp_hid_device_connect
   // start blinking
 #ifdef LED_GPIO
