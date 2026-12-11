@@ -15,6 +15,8 @@
     touch-action: none; user-select: none }
   .cross button { min-width: 0 }
   [aria-pressed=true] { background: #b7c5ff; color: #141a31 }
+  textarea, select { display: block; width: 100%; box-sizing: border-box; font: inherit; margin: .5rem 0 }
+  textarea { min-height: 5rem }
   .row { display: flex; gap: .5rem; flex-wrap: wrap; margin: 1rem 0 }
 </style>
 <main>
@@ -37,17 +39,37 @@
 </div>
 <div class="row"><button data-shared="1">−</button><button data-shared="2">+</button></div>
 <button id="release">Release all</button>
+<details>
+<summary>Game cheats and macros</summary>
+<p>Paste one sequence per line, or choose a text file. Use spaces between presses,
+a plus sign for chords, and @ for milliseconds.</p>
+<label for="cheat-text">Sequences</label>
+<textarea id="cheat-text" placeholder="Game / Cheat: UP UP DOWN DOWN B+A WAIT@500 A@200"></textarea>
+<label for="cheat-file">Or choose a text file</label>
+<input id="cheat-file" type="file" accept=".txt,text/plain">
+<div class="row"><button id="import-cheats">Import</button></div>
+<label for="cheats">Saved sequences</label>
+<select id="cheats"></select>
+<div class="row">
+  <button id="play-cheat" disabled>Play sequence</button>
+  <button id="remove-cheat" disabled>Remove</button>
+</div>
+<p id="cheat-status" role="status"></p>
+</details>
 </main>
 <script>
 const held = new Map();
 const status = document.querySelector('#status');
-let pending = false;
+let pending;
 let dirty = false;
 
-async function send() {
+function send() {
   dirty = true;
-  if (pending) return;
-  pending = true;
+  pending ??= flushInput().finally(() => { pending = undefined; });
+  return pending;
+}
+
+async function flushInput() {
   while (dirty) {
     dirty = false;
     const state = new Uint8Array([0, 0, 8]);
@@ -65,11 +87,11 @@ async function send() {
       status.textContent = 'PiShock responding';
     } catch {
       status.textContent = 'Input link lost. Check your Wi-Fi connection.';
+      stopCheat();
       held.clear();
       render();
     }
   }
-  pending = false;
 }
 
 const buttons = document.querySelectorAll('[data-face], [data-shared], [data-dir]');
@@ -78,6 +100,7 @@ function render() {
   for (const button of buttons) button.setAttribute('aria-pressed', active.has(button));
 }
 function releaseAll() {
+  stopCheat();
   held.clear();
   render();
   send();
@@ -86,6 +109,7 @@ for (const button of buttons) {
   button.setAttribute('aria-pressed', 'false');
   button.addEventListener('pointerdown', event => {
     event.preventDefault();
+    if (cheatRun) releaseAll();
     button.setPointerCapture(event.pointerId);
     held.set(event.pointerId, button);
     render();
@@ -101,6 +125,145 @@ for (const button of buttons) {
   }
   button.addEventListener('contextmenu', event => event.preventDefault());
 }
+const cheatText = document.querySelector('#cheat-text');
+const cheatFile = document.querySelector('#cheat-file');
+const cheatList = document.querySelector('#cheats');
+const cheatStatus = document.querySelector('#cheat-status');
+const playCheat = document.querySelector('#play-cheat');
+const removeCheat = document.querySelector('#remove-cheat');
+const cheatTokens = new Map([...buttons].map(button => [
+  (button.getAttribute('aria-label') || button.textContent).toUpperCase(), button
+]));
+cheatTokens.set('PLUS', cheatTokens.get('+'));
+cheatTokens.set('MINUS', cheatTokens.get('−'));
+const storageKey = 'uartswitchcon.cheats.v1';
+let cheats = [];
+let cheatRun;
+
+function parseCheats(text) {
+  if (text.length > 24000) throw new Error('Use a text file smaller than 24 KB.');
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (!lines.length || lines.length > 50) throw new Error('Import 1 to 50 sequences.');
+  return lines.map((line, index) => {
+    const separator = line.indexOf(':');
+    const name = separator < 0 ? `Sequence ${index + 1}` : line.slice(0, separator).trim();
+    const sequence = (separator < 0 ? line : line.slice(separator + 1)).trim();
+    function invalid(reason) {
+      throw new Error(`Sequence ${index + 1} — ${reason}`);
+    }
+    if (!name || name.length > 100 || !sequence) invalid('Enter a name and button sequence.');
+    const tokens = sequence.toUpperCase().split(/\s+/);
+    if (tokens.length > 100) invalid('Use at most 100 steps.');
+    const steps = tokens.map(token => {
+      const [chord, duration, extra] = token.split('@');
+      const ms = duration === undefined ? 100 : Number(duration);
+      if (extra !== undefined || !Number.isInteger(ms) || ms < 75 || ms > 5000) {
+        invalid('Each step must last 75 to 5000 ms.');
+      }
+      if (chord === 'WAIT') return {keys: [], ms};
+      const keys = chord.split('+').map(key => cheatTokens.get(key));
+      if (keys.some(key => !key)) invalid(`Unknown button in "${chord}".`);
+      if (keys.filter(key => key.dataset.dir !== undefined).length > 1) {
+        invalid('Use one direction per step.');
+      }
+      return {keys, ms};
+    });
+    return {name, sequence, steps};
+  });
+}
+
+function renderCheats() {
+  cheatList.replaceChildren(...cheats.map((cheat, index) => new Option(cheat.name, index)));
+  playCheat.disabled = removeCheat.disabled = cheats.length === 0;
+}
+function saveCheats(next) {
+  localStorage.setItem(storageKey, next.map(cheat => `${cheat.name}: ${cheat.sequence}`).join('\n'));
+  cheats = next;
+  renderCheats();
+}
+function stopCheat() {
+  if (!cheatRun) return;
+  cheatRun.abort();
+  cheatRun = undefined;
+  playCheat.textContent = 'Play sequence';
+  cheatStatus.textContent = 'Sequence stopped.';
+}
+function pause(ms, signal) {
+  return new Promise(resolve => {
+    const timer = setTimeout(finish, ms);
+    function finish() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    }
+    signal.addEventListener('abort', finish, {once: true});
+  });
+}
+try {
+  const saved = localStorage.getItem(storageKey);
+  if (saved) cheats = parseCheats(saved);
+} catch {
+  cheatStatus.textContent = 'Saved sequences could not be loaded.';
+}
+renderCheats();
+
+document.querySelector('#import-cheats').addEventListener('click', async () => {
+  try {
+    const file = cheatFile.files[0];
+    if (file && file.size > 24000) throw new Error('Use a text file smaller than 24 KB.');
+    const imported = parseCheats(file ? await file.text() : cheatText.value);
+    const merged = new Map(cheats.map(cheat => [cheat.name, cheat]));
+    for (const cheat of imported) merged.set(cheat.name, cheat);
+    const next = [...merged.values()];
+    parseCheats(next.map(cheat => `${cheat.name}: ${cheat.sequence}`).join('\n'));
+    saveCheats(next);
+    cheatFile.value = '';
+    cheatText.value = '';
+    cheatStatus.textContent = `Imported ${imported.length} sequence(s).`;
+  } catch (error) {
+    cheatStatus.textContent = error.message;
+  }
+});
+removeCheat.addEventListener('click', () => {
+  try {
+    saveCheats(cheats.filter((_, index) => index !== cheatList.selectedIndex));
+    cheatStatus.textContent = 'Sequence removed.';
+  } catch (error) {
+    cheatStatus.textContent = error.message;
+  }
+});
+playCheat.addEventListener('click', async () => {
+  if (cheatRun) {
+    releaseAll();
+    return;
+  }
+  const cheat = cheats[cheatList.selectedIndex];
+  if (!cheat) return;
+  held.clear();
+  const run = new AbortController();
+  cheatRun = run;
+  playCheat.textContent = 'Stop sequence';
+  cheatStatus.textContent = `Playing ${cheat.name}…`;
+  for (const step of cheat.steps) {
+    if (run.signal.aborted) return;
+    for (const button of step.keys) held.set(button, button);
+    render();
+    await send();
+    if (run.signal.aborted) return;
+    await pause(step.ms, run.signal);
+    if (run.signal.aborted) return;
+    held.clear();
+    render();
+    await send();
+    if (run.signal.aborted) return;
+    if (step.keys.length) await pause(90, run.signal);
+  }
+  if (run.signal.aborted) return;
+  cheatRun = undefined;
+  playCheat.textContent = 'Play sequence';
+  cheatStatus.textContent = 'Sequence finished.';
+});
+
 document.querySelector('#release').addEventListener('click', releaseAll);
 window.addEventListener('blur', releaseAll);
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
