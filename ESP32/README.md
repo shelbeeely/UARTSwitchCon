@@ -73,5 +73,14 @@ status LED output and leaves this pin unconfigured by UARTSwitchCon. Keep
 receivers powered off while testing the repurposed board. Flashing replaces
 the installed application firmware.
 
-For a board with a dedicated status LED, set `UARTSWITCHCON_LED_GPIO` as a
+The PiShock 2023 build uses GPIO2 for its onboard status LED. It blinks
+while waiting for a Switch connection and stays lit when connected. Use the
+`pishock-2023` Actions artifact, or build and flash from
+`ESP32/source/firmware` with `make BOARD=pishock-2023 flash ESPPORT=/dev/ttyUSB0`.
+Use a clean build when switching board profiles. The onboard USB serial
+connection handles both flashing and controller input.
+
+[OpenShock PiShock 2023 board definition](https://github.com/OpenShock/Firmware/blob/862566ed6e2e216173ef8124bd39ebe72d86bfb1/boards/Pishock-2023.defaults)
+
+For another board with a dedicated status LED, set `UARTSWITCHCON_LED_GPIO` as a
 compiler definition to the GPIO wired to that LED.
