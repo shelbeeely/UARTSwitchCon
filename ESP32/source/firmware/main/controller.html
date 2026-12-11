@@ -15,6 +15,9 @@
     touch-action: none; user-select: none }
   .cross button { min-width: 0 }
   [aria-pressed=true] { background: #b7c5ff; color: #141a31 }
+  label { display: block; margin-top: .65rem }
+  input { display: block; box-sizing: border-box; width: 100%; padding: .65rem; font: inherit }
+  a { color: #b7c5ff }
   .row { display: flex; gap: .5rem; flex-wrap: wrap; margin: 1rem 0 }
 </style>
 <main>
@@ -37,6 +40,32 @@
 </div>
 <div class="row"><button data-shared="1">−</button><button data-shared="2">+</button></div>
 <button id="release">Release all</button>
+<details id="settings">
+<summary>Wi-Fi and Switch pairing</summary>
+<h2>Home Wi-Fi</h2>
+<p id="network-status" role="status">Checking network…</p>
+<p id="network-address" hidden>
+  <a id="wifi-host"></a> · <a id="wifi-ip"></a>
+</p>
+<form id="wifi">
+  <label>2.4 GHz network name<input name="ssid" required maxlength="32" autocomplete="off"></label>
+  <label>Wi-Fi password<input name="password" type="password" minlength="8" maxlength="63" autocomplete="off"></label>
+  <div class="row">
+    <button type="submit">Save and join</button>
+    <button type="button" id="forget-wifi" disabled>Forget Wi-Fi</button>
+  </div>
+</form>
+<p>After it joins, reconnect your phone to home Wi-Fi and open the address shown above.
+The UARTSwitchCon hotspot is still available for setup and recovery.</p>
+<h2>Switch pairing</h2>
+<p id="switch-status" role="status">Checking Switch connection…</p>
+<p>Open Controllers → Change Grip/Order on the Switch, then tap Pair Switch.
+If the console asks, press and hold SL + SR below.</p>
+<div class="row">
+  <button id="pair">Pair Switch</button>
+  <button data-face="48">SL + SR</button>
+</div>
+</details>
 </main>
 <script>
 const held = new Map();
@@ -101,6 +130,97 @@ for (const button of buttons) {
   }
   button.addEventListener('contextmenu', event => event.preventDefault());
 }
+const settings = document.querySelector('#settings');
+const networkStatus = document.querySelector('#network-status');
+const switchStatus = document.querySelector('#switch-status');
+const address = document.querySelector('#network-address');
+const wifiForm = document.querySelector('#wifi');
+const forgetWifi = document.querySelector('#forget-wifi');
+const pair = document.querySelector('#pair');
+let updatingWifi = false;
+let pairingUntil = 0;
+
+async function updateSettings() {
+  try {
+    const response = await fetch('/status', {cache: 'no-store', signal: AbortSignal.timeout(2500)});
+    if (!response.ok) throw new Error('Status unavailable');
+    const data = await response.json();
+    address.hidden = !data.ip;
+    for (const [id, value] of [['wifi-host', data.host], ['wifi-ip', data.ip]]) {
+      const link = document.getElementById(id);
+      link.textContent = value;
+      link.href = `http://${value}/`;
+    }
+    if (!updatingWifi) {
+      forgetWifi.disabled = !data.saved;
+      networkStatus.textContent = data.ip ? 'Connected to home Wi-Fi.' :
+        data.saved ? 'Joining Wi-Fi. If this continues, check the network name and password.' :
+        'No home network saved.';
+    }
+    switchStatus.textContent = data.paired ? 'Switch connected.' :
+      Date.now() < pairingUntil ? 'Ready to pair. Open Change Grip/Order on the Switch.' :
+      'Switch disconnected.';
+  } catch {
+    if (!updatingWifi) networkStatus.textContent = 'Device unreachable. Rejoin its hotspot to recover.';
+    switchStatus.textContent = 'Switch status unavailable.';
+  }
+}
+
+async function manage(path, body) {
+  const response = await fetch(path, {
+    method: 'POST', body, headers: {'X-UARTSwitchCon': '1'},
+    redirect: 'error', signal: AbortSignal.timeout(3500)
+  });
+  if (!response.ok) throw new Error(await response.text());
+}
+
+async function saveNetwork(ssid, password) {
+  if (updatingWifi) return;
+  const encoder = new TextEncoder();
+  const name = encoder.encode(ssid);
+  const secret = encoder.encode(password);
+  if (name.length > 32 || secret.length > 63) {
+    networkStatus.textContent = 'Use a network name up to 32 bytes and a password up to 63 bytes.';
+    return;
+  }
+  const body = new Uint8Array([name.length, secret.length, ...name, ...secret]);
+  updatingWifi = true;
+  const submit = wifiForm.querySelector('[type=submit]');
+  submit.disabled = forgetWifi.disabled = true;
+  try {
+    await manage('/wifi', body);
+    wifiForm.reset();
+    networkStatus.textContent = ssid ? 'Settings saved. The device is joining Wi-Fi.' :
+      'Saved network removed. Rejoin the UARTSwitchCon hotspot.';
+    setTimeout(updateSettings, 5000);
+  } catch (error) {
+    networkStatus.textContent = error.message;
+  } finally {
+    updatingWifi = false;
+    submit.disabled = false;
+  }
+}
+wifiForm.addEventListener('submit', event => {
+  event.preventDefault();
+  saveNetwork(wifiForm.elements.ssid.value, wifiForm.elements.password.value);
+});
+forgetWifi.addEventListener('click', () => saveNetwork('', ''));
+pair.addEventListener('click', async () => {
+  pair.disabled = true;
+  releaseAll();
+  try {
+    await manage('/pair');
+    pairingUntil = Date.now() + 30000;
+    switchStatus.textContent = 'Pairing requested. Open Change Grip/Order on the Switch.';
+  } catch (error) {
+    switchStatus.textContent = error.message;
+  } finally {
+    pair.disabled = false;
+  }
+});
+settings.addEventListener('toggle', () => { if (settings.open) updateSettings(); });
+setInterval(() => { if (settings.open && !document.hidden) updateSettings(); }, 4000);
+
 document.querySelector('#release').addEventListener('click', releaseAll);
 window.addEventListener('blur', releaseAll);
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
