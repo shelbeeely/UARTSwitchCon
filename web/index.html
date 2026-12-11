@@ -15,12 +15,14 @@
 <h1>Install UARTSwitchCon</h1>
 <p>For the PiShock 2023 with ESP32-WROOM-32D and CH340G. Use Chrome on Android and a USB-C data cable.</p>
 <p>Installing replaces the current firmware. Keep the board plugged in until installation finishes.</p>
-<p><label><input type="checkbox" id="manual"> Already in manual boot mode</label></p>
 <button id="install" disabled>Install PiShock firmware</button>
 <p id="status" role="status">Loading firmware information…</p>
 <details><summary>Installation log</summary><pre id="log"></pre></details>
-<h2>Manual boot mode</h2>
-<p>Hold <b>SW2 (IO0)</b>, tap <b>SW1 (EN)</b>, then release SW2. Select the manual boot mode checkbox and retry.</p>
+<details>
+<summary>Manual boot mode</summary>
+<p>Hold <b>SW2 (IO0)</b>, tap <b>SW1 (EN)</b>, then release SW2.</p>
+<p><label><input type="checkbox" id="manual"> Already in manual boot mode</label></p>
+</details>
 <h2>Play from your phone</h2>
 <ol>
 <li>Reset with SW1, then open <b>Controllers → Change Grip/Order</b> on your Switch.</li>

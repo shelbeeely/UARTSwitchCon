@@ -44,11 +44,16 @@ try {
       status.textContent = 'Writing firmware…';
       await loader.writeFlash({
         fileArray: files, flashSize: '4MB', flashMode: 'dio', flashFreq: '40m',
-        eraseAll: false, compress: true
+        eraseAll: false, compress: true,
+        reportProgress: (index, written, total) => {
+          status.textContent = `Installing firmware (${index + 1}/${files.length}) · ${Math.round(written * 100 / total)}%`;
+        }
       });
       status.textContent = 'Firmware installed. Press SW1 (EN) to restart.';
     } catch (error) {
-      status.textContent = error.message;
+      status.textContent = error.message === 'Failed to connect with the device'
+        ? 'Could not reach the ESP32. Open Manual boot mode below and try once more.'
+        : error.message;
     } finally {
       try { await transport?.disconnect(); } catch { /* Device may already be disconnected. */ }
       install.disabled = false;

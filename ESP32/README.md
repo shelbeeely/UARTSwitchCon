@@ -41,7 +41,7 @@ development board with a USB-to-UART bridge, connect that USB port to your
 computer. The Switch connects wirelessly. A bare module requires an external
 3.3 V UART adapter and a suitable power supply.
 
-The **ESP32 firmware** Actions workflow builds the default Left Joy-Con profile
+The **ESP32 firmware** Actions workflow builds the default controller profile
 with the patched ESP-IDF revision and its matching Xtensa toolchain. With that
 same build environment, run `make flash ESPPORT=/dev/ttyUSB0` from
 `ESP32/source/firmware` to use the offsets from the checked-in configuration.
@@ -152,3 +152,27 @@ Both games have curated groups alongside the individual cheats. Select a group
 to preview its order, then play it during gameplay. An 800 ms neutral pause
 separates each code. The group sends controller inputs and cannot confirm
 whether the game accepted each code.
+
+### Join home Wi-Fi and pair from the controller page
+
+1. Join the UARTSwitchCon hotspot and open `http://192.168.4.1/`.
+2. Open **Wi-Fi and Switch pairing**, enter your 2.4 GHz network credentials,
+   and tap **Save and join**. The device saves the network and reconnects on boot.
+3. When a home-network address appears, join that network from your phone and
+   open the displayed `.local` hostname or numeric IP. The numeric address
+   also works on networks or clients without mDNS.
+4. On the Switch, open **Controllers → Change Grip/Order**. On the controller
+   page, tap **Pair Switch**, then use **L + R** if prompted. Pair Switch
+   disconnects an existing controller session to let the device advertise again.
+
+The hotspot stays enabled for recovery, including after invalid credentials.
+Use **Forget Wi-Fi** from the hotspot to remove saved credentials. The device
+accepts input and settings from browsers on its local network, so use a network
+whose clients you trust.
+
+
+With the PiShock already running, hold SW2 (IO0) for two seconds to request
+the same Switch pairing action as the web button. Open **Change Grip/Order**
+on the Switch first. Holding SW2 while resetting with SW1 still enters the
+ESP32 download bootloader. A release after startup is required before a long
+press can trigger pairing.

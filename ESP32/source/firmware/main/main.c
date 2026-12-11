@@ -175,6 +175,46 @@ void send_byte(uint8_t data) {
 
 #ifdef UARTSWITCHCON_PHONE
 static bool phone_reports_enabled;
+bool phone_switch_connected(void) {
+  xSemaphoreTake(xSemaphore, portMAX_DELAY);
+  bool active = connected;
+  xSemaphoreGive(xSemaphore);
+  return active;
+}
+
+esp_err_t phone_pair_switch(void) {
+  if (phone_switch_connected()) return esp_hid_device_disconnect();
+  return esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
+}
+
+static void pairing_button_task(void *arg) {
+  const TickType_t period = pdMS_TO_TICKS(25);
+  const TickType_t hold = pdMS_TO_TICKS(2000);
+  unsigned released_samples = 0;
+  bool armed = false;
+  TickType_t pressed_at = 0;
+  bool pressing = false;
+
+  while (true) {
+    if (gpio_get_level(GPIO_NUM_0)) {
+      pressing = false;
+      if (released_samples < 3 && ++released_samples == 3) armed = true;
+    } else {
+      released_samples = 0;
+      if (armed) {
+        if (!pressing) {
+          pressed_at = xTaskGetTickCount();
+          pressing = true;
+        } else if (xTaskGetTickCount() - pressed_at >= hold) {
+          armed = false;
+          phone_pair_switch();
+        }
+      }
+    }
+    vTaskDelay(period);
+  }
+}
+
 void phone_start(void);
 bool phone_read(uint8_t input[3]);
 #endif
@@ -1313,6 +1353,17 @@ void app_main() {
 
 #ifdef UARTSWITCHCON_PHONE
   phone_start();
+  // GPIO0 is SW2 on the PiShock. Configure it only after normal boot.
+  const gpio_config_t pairing_button = {
+    .pin_bit_mask = 1ULL << GPIO_NUM_0,
+    .mode = GPIO_MODE_INPUT,
+    .pull_up_en = GPIO_PULLUP_ENABLE,
+    .pull_down_en = GPIO_PULLDOWN_DISABLE,
+    .intr_type = GPIO_INTR_DISABLE,
+  };
+  if (gpio_config(&pairing_button) == ESP_OK) {
+    xTaskCreate(pairing_button_task, "pair_button", 2048, NULL, 1, NULL);
+  }
 #endif
   // esp_hid_device_connect
   // start blinking

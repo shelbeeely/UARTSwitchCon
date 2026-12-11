@@ -75,6 +75,42 @@ jobs:
       - name: Bundle Espressif's WebUSB flasher
         working-directory: esptool-js
         run: |
+          # This installer targets the classic ESP32. Read its ROM magic before
+          # sending any newer security-info commands.
+          python3 - <<'PYBUILD'
+          from pathlib import Path
+          path = Path("src/esploader.ts")
+          source = path.read_text()
+          original = "    await this.connect(mode, attempts, true);"
+          if source.count(original) != 1:
+              raise RuntimeError("ESP32 detection hook changed upstream")
+          path.write_text(source.replace(original,
+              "    await this.connect(mode, attempts, false);\n"
+              "    this.applyDetectedChip(await this.chipFromMagicValue());"))
+          # USB bridge reads may start mid-frame. Discard a bounded prefix
+          # before the next delimiter while preserving normal reply validation.
+          path = Path("src/webserial.ts")
+          source = path.read_text()
+          read_start = source.index("  async read(timeout: number) {")
+          read_end = source.index("\n  /**", read_start)
+          read = source[read_start:read_end]
+          read = read.replace("    let isEscaping = false;",
+                              "    let isEscaping = false;\n"
+                              "    let discarded = 0;\n"
+                              "    const deadline = Date.now() + timeout;")
+          read = read.replace("      const timeStamp = Date.now();",
+                              "      const chunkDeadline = payload ? Date.now() + timeout : deadline;")
+          read = read.replace("Date.now() - timeStamp < timeout", "Date.now() < chunkDeadline")
+          head = "          } else {\n            if (this.tracing)"
+          if read.count(head) < 1:
+              raise RuntimeError("SLIP reader changed upstream")
+          read = read.replace(head,
+              "          } else if (++discarded > 256) {\n            if (this.tracing)", 1)
+          read = read.replace("          const packet = payload.bytes();",
+                              "          const packet = payload.bytes();\n"
+                              "          if (packet.length === 0) continue;")
+          path.write_text(source[:read_start] + read + source[read_end:])
+          PYBUILD
           npm ci
           cp bundle.js ../pages/esptool.js
           cp LICENSE ../pages/esptool-LICENSE
