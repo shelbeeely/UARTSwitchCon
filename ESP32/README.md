@@ -1,106 +1,26 @@
-The ESP32 interface is based off of [Nathan Reeves' BlueCubeMod](https://github.com/NathanReeves/BlueCubeMod) (and a fork of it, [OpenSwitchPad](https://github.com/agustincampeny/OpenSwitchPad)).
+# PiShock 2023 setup
 
-Recommended UART Pins:
+The PiShock's USB-C port uses a CH340G bridge for flashing and serial input.
+GPIO2 drives the status LED, which blinks while waiting for a Switch connection
+and stays lit when connected. GPIO12 is wired to the onboard 433 MHz transmitter.
 
-- Breakout board's USB-UART bridge
-    - UART0
-    - TX - TX
-    - RX - RX
-- UART2 if the bridge acts up. Needs an extra USB-UART bridge.
-    - UART2
-    - TX - 19
-    - RX - 26
-    
-Additional packets for the BT conversation was gotten from the logs of: [JoyControl](file:///home/tony/git/UARTSwitchCon/ESP32/source/firmware/build/old) for Linux machines.
+[PiShock 2023 board reference](https://wiki.openshock.org/hardware/boards/pishock/2023-pishock)
 
-More fundamental bits of information for BT conversation was gotten from the amazing work from [dekuNukem and team at Nintendo\_Switch\_Reverse\_Engineering](https://github.com/dekuNukem/Nintendo_Switch_Reverse_Engineering/).
+## Install and recover
 
+Use the [web installer](https://shelbeeely.github.io/UARTSwitchCon/) or the
+`pishock-2023` firmware artifact from GitHub Actions. USB installation replaces
+the installed application. If automatic bootloader entry fails, hold **SW2
+(IO0)**, press and release **SW1 (EN)**, then release SW2. Retry with the
+installer's manual boot option. After flashing, tap SW1 with SW2 released.
 
----
+For a local build, use the patched ESP-IDF and Xtensa versions pinned in the
+[Actions workflow](../.github/workflows/esp32.yml). From
+`ESP32/source/firmware`, run `make flash ESPPORT=/dev/ttyUSB0`.
+The target is PiShock 2023. The USB controller protocol and diagnostic are in
+[Protocol.md](../Protocol.md) and [switchcon_smoke.py](../tools/switchcon_smoke.py).
 
-Compilation ~~Instructions~~ Tips (Linux):
-
-Download this fork of a fork. 
-
-[https://github.com/NathanReeves/esp-idf](https://github.com/NathanReeves/esp-idf) 
-
-In case anything happens to it, I forked it myself.
-
-[https://github.com/nullstalgia/esp-idf](https://github.com/nullstalgia/esp-idf) 
-
-You're gonna need some binaries,
-
-[https://docs.espressif.com/projects/esp-idf/en/release-v3.0/get-started/linux-setup.html](https://docs.espressif.com/projects/esp-idf/en/release-v3.0/get-started/linux-setup.html) 
-
-Look at `add_path.sh` in my fork if you get tired of the original not working.
-
-## ESP32-WROOM-32D quick start
-
-The WROOM-32D uses the original ESP32 Bluetooth Classic firmware. On a
-development board with a USB-to-UART bridge, connect that USB port to your
-computer. The Switch connects wirelessly. A bare module requires an external
-3.3 V UART adapter and a suitable power supply.
-
-The **ESP32 firmware** Actions workflow builds the default controller profile
-with the patched ESP-IDF revision and its matching Xtensa toolchain. With that
-same build environment, run `make flash ESPPORT=/dev/ttyUSB0` from
-`ESP32/source/firmware` to use the offsets from the checked-in configuration.
-
-Open **Controllers → Change Grip/Order** on the Switch and reset the ESP32.
-After pairing, reset the ESP32 before starting a fresh serial smoke test.
-From the repository root run:
-
-```sh
-python -m pip install pyserial
-python tools/switchcon_smoke.py /dev/ttyUSB0
-python tools/switchcon_smoke.py /dev/ttyUSB0 --tap-a
-```
-
-Use your board's serial port, such as `COM5` on Windows. Reset the board between
-commands because the firmware expects a fresh handshake. The optional tap
-uses the legacy sideways-controller mapping. Check the mapped press and
-release in the Switch's controller button test. A report acknowledgement
-indicates firmware activity and may arrive independently of a specific packet.
-
-The workflow uses the legacy patched SDK as a build baseline. Record your
-console model and system version when reporting pairing or reconnect results.
-
-## PiShock 2023
-
-The [PiShock 2023 board](https://wiki.openshock.org/hardware/boards/pishock/2023-pishock)
-uses GPIO12 for its onboard 433 MHz transmitter. The default build disables
-status LED output and leaves this pin unconfigured by UARTSwitchCon. Keep
-receivers powered off while testing the repurposed board. Flashing replaces
-the installed application firmware.
-
-The PiShock 2023 build uses GPIO2 for its onboard status LED. It blinks
-while waiting for a Switch connection and stays lit when connected. Use the
-`pishock-2023` Actions artifact, or build and flash from
-`ESP32/source/firmware` with `make BOARD=pishock-2023 flash ESPPORT=/dev/ttyUSB0`.
-Use a clean build when switching board profiles. The onboard USB serial
-connection handles both flashing and controller input.
-
-[OpenShock PiShock 2023 board definition](https://github.com/OpenShock/Firmware/blob/862566ed6e2e216173ef8124bd39ebe72d86bfb1/boards/Pishock-2023.defaults)
-
-For another board with a dedicated status LED, set `UARTSWITCHCON_LED_GPIO` as a
-compiler definition to the GPIO wired to that LED.
-
-On the photographed PiShock PCB, **SW2 (IO0)** is the boot button and
-**SW1 (EN)** is reset. If automatic flashing fails, hold SW2, press and release
-SW1, then release SW2. Start the flash again. After flashing, press SW1
-with SW2 released to boot normally. The USB-C port uses a CH340G USB-to-UART
-bridge.
-
-Two LED packages are visible at D1 and D6. OpenShock's board definition
-confirms one firmware-controlled LED on GPIO2. The mapping between the
-physical packages and their electrical connections needs confirmation
-before adding another LED output.
-
-## Phone-only PiShock setup
-
-Set the repository's Pages source to GitHub Actions. A successful build on
-`master` publishes the installer with binaries and offsets from that build.
-The installer uses Chrome's WebUSB connection to the CH340G on Android.
+## Connect from your phone
 
 After flashing, reset with SW1. Open Controllers → Change Grip/Order on the
 Switch. On your phone, join the WPA2 network `UARTSwitchCon` with password

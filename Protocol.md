@@ -79,7 +79,7 @@ Byte 1:
 |--------|---|---|---|---|---|---|----|----|
 | Button | Y | B | A | X | L | R | ZL | ZR |
 
-The ESP32 and AVR firmware both read A from byte 1, bit 2 and Home from byte 0, bit 4. Controller mode determines how those inputs are mapped to the console.
+The PiShock firmware reads A from byte 1, bit 2 and Home from byte 0, bit 4. Controller mode determines how those inputs are mapped to the console.
 
 Byte 2:
 
