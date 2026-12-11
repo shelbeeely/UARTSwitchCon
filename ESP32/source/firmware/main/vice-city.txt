@@ -1,0 +1,49 @@
+Vice City / Weapon Set 1: R ZR L LEFT DOWN RIGHT UP LEFT DOWN RIGHT UP
+Vice City / Weapon Set 2: R ZR L ZR LEFT DOWN RIGHT UP LEFT DOWN DOWN LEFT
+Vice City / Weapon Set 3: R ZR L ZR LEFT DOWN RIGHT UP LEFT DOWN DOWN DOWN
+Vice City / Full Health (Instant): R ZR L A LEFT DOWN RIGHT UP LEFT DOWN RIGHT UP
+Vice City / Full Body Armor: R ZR L B LEFT DOWN RIGHT UP LEFT DOWN RIGHT UP
+Vice City / Cars Can Drive on Water: RIGHT ZR A R ZL Y R ZR
+Vice City / Better Handling: X R R LEFT R L ZR L
+Vice City / Instant Death: RIGHT ZL DOWN R LEFT LEFT R L ZL L
+Vice City / Flying Cars: RIGHT ZR A R ZL DOWN L R
+Vice City / Lower Wanted Level: R R A ZR UP DOWN UP DOWN UP DOWN
+Vice City / Raise Wanted Level: R R A ZR LEFT RIGHT LEFT RIGHT LEFT RIGHT
+Vice City / Car Explosion: ZR ZL R L ZL ZR Y X A X ZL L
+Vice City / Pedestrians Riot: DOWN LEFT UP LEFT B ZR R ZL L
+Vice City / Pedestrians Attack You: DOWN UP UP UP B ZR R ZL ZL
+Vice City / Pedestrians Carry Weapons: ZR R B X B X UP DOWN
+Vice City / Female Pedestrians Carry Weapons: RIGHT L A ZL LEFT B R L L B
+Vice City / Ladies' Man: A B L L ZR B B A X
+Vice City / Bloodring Banger: UP RIGHT RIGHT L RIGHT UP Y ZL
+Vice City / Bloodring Racer: DOWN R A ZL ZL B R L LEFT LEFT
+Vice City / Golf Caddy: A L UP R ZL B R L A B
+Vice City / Hotring Racer 1: R A ZR RIGHT L ZL B B Y R
+Vice City / Hotring Racer 2: R A ZR RIGHT L ZL B B Y R
+Vice City / Love Fist Limo: ZR UP ZL LEFT LEFT R L A RIGHT
+Vice City / Rhino (Tank): A A L A A A L ZL R X A X
+Vice City / Romero's Hearse: DOWN ZR DOWN R ZL LEFT R L LEFT RIGHT
+Vice City / Sabre Turbo: RIGHT ZL DOWN ZL ZL B R L A LEFT
+Vice City / Trashmaster: A R A R LEFT LEFT R L A RIGHT
+Vice City / Change Outfit: RIGHT RIGHT LEFT UP L ZL LEFT UP DOWN RIGHT
+Vice City / Candy Suxxx: A ZR DOWN R LEFT RIGHT R L B ZL
+Vice City / Hilary King: R A ZR L RIGHT R L B ZR
+Vice City / Ken Rosenberg: RIGHT L UP ZL L RIGHT R L B R
+Vice City / Lance Vance: A ZL LEFT B R L B L
+Vice City / Love Fist 1: DOWN L DOWN ZL LEFT B R L B B
+Vice City / Love Fist 2: R ZL ZR L RIGHT ZR LEFT B Y L
+Vice City / Mercedes: ZR L UP L RIGHT R RIGHT UP A X
+Vice City / Phil Cassady: RIGHT R UP ZR L RIGHT R L RIGHT A
+Vice City / Ricardo Diaz: L ZL R ZR DOWN L ZR ZL
+Vice City / Sonny Forelli: A L A ZL LEFT A R L B B
+Vice City / Sunny Weather: ZR B L L ZL ZL ZL X
+Vice City / Stormy Weather: ZR B L L ZL ZL ZL A
+Vice City / Foggy Weather: ZR B L L ZL ZL ZL B
+Vice City / Overcast Weather: ZR B L L ZL ZL ZL Y
+Vice City / Slow-Mo: X UP RIGHT DOWN Y ZR R
+Vice City / Fast Motion: X UP RIGHT DOWN ZL L Y
+Vice City / Quick Clock: A A L Y L Y Y Y L X A X
+Vice City / Increased Traffic: ZR A R ZL LEFT R L ZR ZL
+Vice City / Black Vehicles: A ZL UP R LEFT B R L LEFT A
+Vice City / Pink Vehicles: A L DOWN ZL LEFT B R L RIGHT A
+Vice City / All Traffic Lights Green: R UP ZL ZL LEFT R L R R

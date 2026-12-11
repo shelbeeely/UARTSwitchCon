@@ -8,7 +8,13 @@
 #include "tcpip_adapter.h"
 
 extern const char controller_html[] asm("_binary_controller_html_start");
+extern const char vice_city_txt[] asm("_binary_vice_city_txt_start");
 static QueueHandle_t input_queue;
+
+static esp_err_t show_vice_city(httpd_req_t *req) {
+  httpd_resp_set_type(req, "text/plain; charset=utf-8");
+  return httpd_resp_send(req, vice_city_txt, HTTPD_RESP_USE_STRLEN);
+}
 
 static esp_err_t show_controller(httpd_req_t *req) {
   httpd_resp_set_type(req, "text/html");
@@ -74,5 +80,7 @@ void phone_start(void) {
   const httpd_uri_t input = {.uri = "/input", .method = HTTP_POST, .handler = receive_input};
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &page));
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &input));
+  const httpd_uri_t vice_city = {.uri = "/vice-city.txt", .method = HTTP_GET, .handler = show_vice_city};
+  ESP_ERROR_CHECK(httpd_register_uri_handler(server, &vice_city));
 }
 #endif

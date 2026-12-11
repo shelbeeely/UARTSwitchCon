@@ -22,7 +22,10 @@
 <main>
 <h1>Switch controller</h1>
 <p role="status" id="status">Touch a button to send input.</p>
-<div class="row"><button data-face="16">L</button><button data-face="32">R</button></div>
+<div class="row">
+  <button data-face="16">L</button><button data-face="32">R</button>
+  <button data-face="64">ZL</button><button data-face="128">ZR</button>
+</div>
 <div class="pad">
   <div class="cross" aria-label="Direction controls">
     <button class="up" data-dir="0" aria-label="Up">↑</button>
@@ -48,7 +51,7 @@ a plus sign for chords, and @ for milliseconds.</p>
 <label for="cheat-file">Or choose a text file</label>
 <input id="cheat-file" type="file" accept=".txt,text/plain">
 <div class="row"><button id="import-cheats">Import</button></div>
-<label for="cheats">Saved sequences</label>
+<label for="cheats">Cheat sequence</label>
 <select id="cheats"></select>
 <div class="row">
   <button id="play-cheat" disabled>Play sequence</button>
@@ -138,6 +141,7 @@ cheatTokens.set('PLUS', cheatTokens.get('+'));
 cheatTokens.set('MINUS', cheatTokens.get('−'));
 const storageKey = 'uartswitchcon.cheats.v1';
 let cheats = [];
+let builtInCheats = [];
 let cheatRun;
 
 function parseCheats(text) {
@@ -173,9 +177,25 @@ function parseCheats(text) {
 }
 
 function renderCheats() {
-  cheatList.replaceChildren(...cheats.map((cheat, index) => new Option(cheat.name, index)));
-  playCheat.disabled = removeCheat.disabled = cheats.length === 0;
+  const selected = cheatList.value;
+  const builtIn = document.createElement('optgroup');
+  builtIn.label = 'Built in · GTA Vice City';
+  builtIn.append(...builtInCheats.map((cheat, index) => new Option(
+    cheat.name.replace('Vice City / ', ''), `preset:${index}`
+  )));
+  const saved = document.createElement('optgroup');
+  saved.label = 'Imported';
+  saved.append(...cheats.map((cheat, index) => new Option(cheat.name, `saved:${index}`)));
+  cheatList.replaceChildren(...[builtIn, saved].filter(group => group.children.length));
+  if ([...cheatList.options].some(option => option.value === selected)) cheatList.value = selected;
+  updateCheatButtons();
 }
+function updateCheatButtons() {
+  playCheat.disabled = !cheatList.value;
+  removeCheat.disabled = !cheatList.value.startsWith('saved:');
+}
+cheatList.addEventListener('change', updateCheatButtons);
+
 function saveCheats(next) {
   localStorage.setItem(storageKey, next.map(cheat => `${cheat.name}: ${cheat.sequence}`).join('\n'));
   cheats = next;
@@ -206,6 +226,17 @@ try {
   cheatStatus.textContent = 'Saved sequences could not be loaded.';
 }
 renderCheats();
+fetch('/vice-city.txt')
+  .then(response => {
+    if (!response.ok) throw new Error('Built-in cheats unavailable.');
+    return response.text();
+  })
+  .then(text => {
+    builtInCheats = parseCheats(text);
+    renderCheats();
+  })
+  .catch(error => { cheatStatus.textContent = error.message; });
+
 
 document.querySelector('#import-cheats').addEventListener('click', async () => {
   try {
@@ -226,7 +257,9 @@ document.querySelector('#import-cheats').addEventListener('click', async () => {
 });
 removeCheat.addEventListener('click', () => {
   try {
-    saveCheats(cheats.filter((_, index) => index !== cheatList.selectedIndex));
+    const [group, row] = cheatList.value.split(':');
+    if (group !== 'saved') return;
+    saveCheats(cheats.filter((_, index) => index !== Number(row)));
     cheatStatus.textContent = 'Sequence removed.';
   } catch (error) {
     cheatStatus.textContent = error.message;
@@ -237,7 +270,8 @@ playCheat.addEventListener('click', async () => {
     releaseAll();
     return;
   }
-  const cheat = cheats[cheatList.selectedIndex];
+  const [group, row] = cheatList.value.split(':');
+  const cheat = (group === 'preset' ? builtInCheats : cheats)[Number(row)];
   if (!cheat) return;
   held.clear();
   const run = new AbortController();

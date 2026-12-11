@@ -129,3 +129,17 @@ is ready to receive it. **Stop sequence**, **Release all**, manual input, or
 leaving the tab cancels playback. Imports are stored in this browser for the
 local controller page. The importer accepts controller inputs only. Cheat
 formats that modify game memory cannot be replayed by the controller.
+
+### Built-in GTA Vice City cheats
+
+The PiShock cheat build pairs as a **Pro Controller** so D-pad and all four
+shoulder buttons retain their individual inputs. After installing the build,
+open **Controllers → Change Grip/Order**, pair the Pro Controller, and use
+**L + R** if the console prompts for it. In the controller page, open
+**Game cheats and macros**, choose a cheat under **Built in · GTA Vice City**,
+and tap **Play sequence** during gameplay. No import or internet connection
+is needed. The built-in list and your browser's imported sequences coexist.
+
+The included list preserves the supplied Switch sequences. Missing separators
+in Full Health, Full Body Armor, and Quick Clock are interpreted as individual
+presses. The supplied Hotring Racer 1 and 2 entries use identical inputs.
