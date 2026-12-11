@@ -26,6 +26,7 @@ jobs:
           git init "$IDF_PATH"
           git -C "$IDF_PATH" fetch --depth 1 https://github.com/nullstalgia/esp-idf "$IDF_REVISION"
           git -C "$IDF_PATH" checkout --detach FETCH_HEAD
+          git config --global url.https://github.com/eclipse/tinydtls.git.insteadOf https://git.eclipse.org/r/tinydtls/org.eclipse.tinydtls
           git -C "$IDF_PATH" submodule update --init --recursive
           curl -fsSL https://dl.espressif.com/dl/xtensa-esp32-elf-linux64-1.22.0-80-g6c4433a-5.2.0.tar.gz | tar -xz -C /opt
           echo /opt/xtensa-esp32-elf/bin >> "$GITHUB_PATH"
