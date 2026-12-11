@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UARTSwitchCon Controller</title>
+<style>
+  :root { color-scheme: dark; font: 17px system-ui; background: #12151e; color: #f2f2ff }
+  main { max-width: 34rem; margin: auto; padding: 1rem }
+  .pad { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap }
+  .cross { display: grid; grid-template: repeat(3, 3.3rem) / repeat(3, 3.3rem); gap: .25rem }
+  .up { grid-area: 1 / 2 } .left { grid-area: 2 / 1 }
+  .right { grid-area: 2 / 3 } .down { grid-area: 3 / 2 }
+  button { font: inherit; font-weight: bold; background: #292e42; color: inherit;
+    border: 1px solid #68718c; border-radius: .75rem; min-height: 3rem; min-width: 4rem;
+    touch-action: none; user-select: none }
+  .cross button { min-width: 0 }
+  [aria-pressed=true] { background: #b7c5ff; color: #141a31 }
+  .row { display: flex; gap: .5rem; flex-wrap: wrap; margin: 1rem 0 }
+</style>
+<main>
+<h1>Switch controller</h1>
+<p role="status" id="status">Touch a button to send input.</p>
+<div class="row"><button data-face="16">L</button><button data-face="32">R</button></div>
+<div class="pad">
+  <div class="cross" aria-label="Direction controls">
+    <button class="up" data-dir="0" aria-label="Up">↑</button>
+    <button class="left" data-dir="6" aria-label="Left">←</button>
+    <button class="right" data-dir="2" aria-label="Right">→</button>
+    <button class="down" data-dir="4" aria-label="Down">↓</button>
+  </div>
+  <div class="cross" aria-label="Face buttons">
+    <button class="up" data-face="8">X</button>
+    <button class="left" data-face="1">Y</button>
+    <button class="right" data-face="4">A</button>
+    <button class="down" data-face="2">B</button>
+  </div>
+</div>
+<div class="row"><button data-shared="1">−</button><button data-shared="2">+</button></div>
+<button id="release">Release all</button>
+</main>
+<script>
+const held = new Map();
+const status = document.querySelector('#status');
+let pending = false;
+let dirty = false;
+
+async function send() {
+  dirty = true;
+  if (pending) return;
+  pending = true;
+  while (dirty) {
+    dirty = false;
+    const state = new Uint8Array([0, 0, 8]);
+    for (const button of held.values()) {
+      state[0] |= Number(button.dataset.shared || 0);
+      state[1] |= Number(button.dataset.face || 0);
+      if (button.dataset.dir !== undefined) state[2] = Number(button.dataset.dir);
+    }
+    try {
+      const response = await fetch('/input', {
+        method: 'POST', headers: {'Content-Type': 'application/octet-stream'},
+        body: state, redirect: 'error', signal: AbortSignal.timeout(250)
+      });
+      if (!response.ok) throw new Error('Input rejected');
+      status.textContent = 'PiShock responding';
+    } catch {
+      status.textContent = 'Input link lost. Check your Wi-Fi connection.';
+      held.clear();
+      render();
+    }
+  }
+  pending = false;
+}
+
+const buttons = document.querySelectorAll('[data-face], [data-shared], [data-dir]');
+function render() {
+  const active = new Set(held.values());
+  for (const button of buttons) button.setAttribute('aria-pressed', active.has(button));
+}
+function releaseAll() {
+  held.clear();
+  render();
+  send();
+}
+for (const button of buttons) {
+  button.setAttribute('aria-pressed', 'false');
+  button.addEventListener('pointerdown', event => {
+    event.preventDefault();
+    button.setPointerCapture(event.pointerId);
+    held.set(event.pointerId, button);
+    render();
+    send();
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    button.addEventListener(type, event => {
+      if (held.delete(event.pointerId)) {
+        render();
+        send();
+      }
+    });
+  }
+  button.addEventListener('contextmenu', event => event.preventDefault());
+}
+document.querySelector('#release').addEventListener('click', releaseAll);
+window.addEventListener('blur', releaseAll);
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
+setInterval(() => { if (held.size) send(); }, 100);
+</script>
+</html>

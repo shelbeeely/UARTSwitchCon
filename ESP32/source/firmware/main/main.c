@@ -32,8 +32,10 @@
 #include "nvs_flash.h"
 #include "soc/rmt_reg.h"
 
-#define LED_GPIO 12
-#define PIN_SEL (1ULL << LED_GPIO)
+// Set UARTSWITCHCON_LED_GPIO only for boards with a dedicated status LED.
+#ifdef UARTSWITCHCON_LED_GPIO
+#define LED_GPIO UARTSWITCHCON_LED_GPIO
+#endif
 
 #define PRO_CON 0x03
 #define JOYCON_L 0x01
@@ -69,7 +71,9 @@ bool connected = false;
 int paired = 0;
 TaskHandle_t ButtonsHandle = NULL;
 TaskHandle_t SendingHandle = NULL;
+#ifdef LED_GPIO
 TaskHandle_t BlinkHandle = NULL;
+#endif
 // Timer has +1 added to it every send cycle
 // Apparently, it can be used to detect packet loss/excess latency
 uint8_t timer = 0;
@@ -165,11 +169,44 @@ void send_byte(uint8_t data) {
   ESP_LOGI("uart out", "%X", data);
 }
 
+#ifdef UARTSWITCHCON_PHONE
+static bool phone_reports_enabled;
+void phone_start(void);
+bool phone_read(uint8_t input[3]);
+#endif
+
 static void uart_task() {
+#ifdef UARTSWITCHCON_PHONE
+  bool phone_active = false;
+  TickType_t last_input = 0;
+  State_t serial_state = OUT_OF_SYNC;
+#endif
   ESP_LOGI("hi", "Hi from core %d!. uart_task\n", xPortGetCoreID());
   // uart_flush(UART_NUM);
   while (1) {
     int len = uart_read_bytes(UART_NUM, uart_data, BUF_SIZE, portTICK_RATE_MS);
+#ifdef UARTSWITCHCON_PHONE
+    uint8_t input[3] = {0, 0, A_DPAD_CENTER};
+    bool received = phone_read(input);
+    bool expired = phone_active &&
+        (xTaskGetTickCount() - last_input >= pdMS_TO_TICKS(350));
+    if (received || expired) {
+      if (!phone_active) serial_state = uart_state;
+      phone_active = received;
+      phone_reports_enabled = true;
+      last_input = xTaskGetTickCount();
+      uart_state = SYNCED;
+      memcpy(uart_data, input, sizeof(input));
+      memset(uart_data + 3, 128, 4);
+      uart_data[7] = 0;
+      uint8_t crc = 0;
+      for (int i = 0; i < 8; i++) crc = crc8_ccitt_update(crc, uart_data[i]);
+      uart_data[8] = crc;
+      len = 9;
+    } else if (phone_active) {
+      len = 0;
+    }
+#endif
 
     if (len > 0) {
       ESP_LOGI("uart in", "length: %d - %X", len, uart_data[0]);
@@ -556,6 +593,9 @@ static void uart_task() {
         (cy_send != 128 && cy_send != 127))
       ESP_LOGI("debug", "lx: %d, ly: %d, cx: %d, cy: %d\n", lx_send, ly_send,
                cx_send, cy_send);
+#ifdef UARTSWITCHCON_PHONE
+    if (expired && !received) uart_state = serial_state;
+#endif
   }
   // ESP_LOGI("SNES", "but1: %d, but2: %d, but3: %d, upper: %d, lower: %d\n",
   //          but1_send, but2_send, but3_send, upper, lower);
@@ -593,8 +633,11 @@ void send_buttons() {
   timer += 1;
   if (timer == 255) timer = 0;
 
-  if ((uart_state == SYNCED || uart_state == CHOCO_SYNCED) &&
-      (paired || connected)) {
+  bool reports_enabled = uart_state == SYNCED || uart_state == CHOCO_SYNCED;
+#ifdef UARTSWITCHCON_PHONE
+  reports_enabled = reports_enabled || phone_reports_enabled;
+#endif
+  if (reports_enabled && (paired || connected)) {
     // ESP_LOGI("AAAAAAAA", "AAAAAA");
     esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x30,
                                sizeof(report30), report30);
@@ -837,6 +880,7 @@ void application_cb(esp_bd_addr_t bd_addr, esp_hidd_application_state_t state) {
       break;
   }
 }
+#ifdef LED_GPIO
 // LED blink
 void startBlink() {
   while (1) {
@@ -851,6 +895,7 @@ void startBlink() {
   }
   vTaskDelete(NULL);
 }
+#endif
 // callback for hidd connection changes
 void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
   const char* TAG = "connection_cb";
@@ -862,11 +907,15 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
       ESP_LOGI(TAG, "setting bluetooth non connectable");
       esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
 
+#ifdef LED_GPIO
       // clear blinking LED - solid
-      vTaskDelete(BlinkHandle);
-      BlinkHandle = NULL;
+      if (BlinkHandle != NULL) {
+        vTaskDelete(BlinkHandle);
+        BlinkHandle = NULL;
+      }
       gpio_set_level(LED_GPIO, 1);
       // start solid
+#endif
       xSemaphoreTake(xSemaphore, portMAX_DELAY);
       connected = true;
       xSemaphoreGive(xSemaphore);
@@ -882,7 +931,9 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
       ESP_LOGI(TAG, "connecting");
       break;
     case ESP_HIDD_CONN_STATE_DISCONNECTED:
+#ifdef LED_GPIO
       xTaskCreate(startBlink, "blink_task", 1024, NULL, 1, &BlinkHandle);
+#endif
       // start blink
       ESP_LOGI(TAG, "disconnected from %02x:%02x:%02x:%02x:%02x:%02x",
                bd_addr[0], bd_addr[1], bd_addr[2], bd_addr[3], bd_addr[4],
@@ -1142,6 +1193,7 @@ void app_main() {
   uart_init();
   xTaskCreatePinnedToCore(uart_task, "uart_task", 2048, NULL, 1, &ButtonsHandle,
                           1);
+#ifdef LED_GPIO
   // flash LED
   vTaskDelay(100);
   gpio_set_level(LED_GPIO, 0);
@@ -1153,6 +1205,7 @@ void app_main() {
   gpio_set_level(LED_GPIO, 1);
   vTaskDelay(100);
   gpio_set_level(LED_GPIO, 0);
+#endif
   const char* TAG = "app_main";
   esp_err_t ret;
   static esp_hidd_callbacks_t callbacks;
@@ -1162,13 +1215,15 @@ void app_main() {
 
   xSemaphore = xSemaphoreCreateMutex();
 
+#ifdef LED_GPIO
   gpio_config_t io_conf;
   io_conf.intr_type = GPIO_PIN_INTR_DISABLE;
   io_conf.mode = GPIO_MODE_OUTPUT;
-  io_conf.pin_bit_mask = PIN_SEL;
+  io_conf.pin_bit_mask = 1ULL << LED_GPIO;
   io_conf.pull_down_en = 0;
   io_conf.pull_up_en = 0;
   gpio_config(&io_conf);
+#endif
   // gap_callbacks = get_device_cb;
 
   //一応名前とプロバイダーを純正と一緒にする ( For now, set these the same as a genuine product )
@@ -1251,8 +1306,13 @@ void app_main() {
   //xTaskCreatePinnedToCore(send_task, "send_task", 2048, NULL, 2,
   //                            &SendingHandle, 0);
 
+#ifdef UARTSWITCHCON_PHONE
+  phone_start();
+#endif
   // esp_hid_device_connect
   // start blinking
+#ifdef LED_GPIO
   xTaskCreate(startBlink, "blink_task", 1024, NULL, 2, &BlinkHandle);
+#endif
 }
 //

@@ -33,3 +33,78 @@ You're gonna need some binaries,
 [https://docs.espressif.com/projects/esp-idf/en/release-v3.0/get-started/linux-setup.html](https://docs.espressif.com/projects/esp-idf/en/release-v3.0/get-started/linux-setup.html) 
 
 Look at `add_path.sh` in my fork if you get tired of the original not working.
+
+## ESP32-WROOM-32D quick start
+
+The WROOM-32D uses the original ESP32 Bluetooth Classic firmware. On a
+development board with a USB-to-UART bridge, connect that USB port to your
+computer. The Switch connects wirelessly. A bare module requires an external
+3.3 V UART adapter and a suitable power supply.
+
+The **ESP32 firmware** Actions workflow builds the default Left Joy-Con profile
+with the patched ESP-IDF revision and its matching Xtensa toolchain. With that
+same build environment, run `make flash ESPPORT=/dev/ttyUSB0` from
+`ESP32/source/firmware` to use the offsets from the checked-in configuration.
+
+Open **Controllers → Change Grip/Order** on the Switch and reset the ESP32.
+After pairing, reset the ESP32 before starting a fresh serial smoke test.
+From the repository root run:
+
+```sh
+python -m pip install pyserial
+python tools/switchcon_smoke.py /dev/ttyUSB0
+python tools/switchcon_smoke.py /dev/ttyUSB0 --tap-a
+```
+
+Use your board's serial port, such as `COM5` on Windows. Reset the board between
+commands because the firmware expects a fresh handshake. The optional tap
+uses the legacy sideways-controller mapping. Check the mapped press and
+release in the Switch's controller button test. A report acknowledgement
+indicates firmware activity and may arrive independently of a specific packet.
+
+The workflow uses the legacy patched SDK as a build baseline. Record your
+console model and system version when reporting pairing or reconnect results.
+
+## PiShock 2023
+
+The [PiShock 2023 board](https://wiki.openshock.org/hardware/boards/pishock/2023-pishock)
+uses GPIO12 for its onboard 433 MHz transmitter. The default build disables
+status LED output and leaves this pin unconfigured by UARTSwitchCon. Keep
+receivers powered off while testing the repurposed board. Flashing replaces
+the installed application firmware.
+
+The PiShock 2023 build uses GPIO2 for its onboard status LED. It blinks
+while waiting for a Switch connection and stays lit when connected. Use the
+`pishock-2023` Actions artifact, or build and flash from
+`ESP32/source/firmware` with `make BOARD=pishock-2023 flash ESPPORT=/dev/ttyUSB0`.
+Use a clean build when switching board profiles. The onboard USB serial
+connection handles both flashing and controller input.
+
+[OpenShock PiShock 2023 board definition](https://github.com/OpenShock/Firmware/blob/862566ed6e2e216173ef8124bd39ebe72d86bfb1/boards/Pishock-2023.defaults)
+
+For another board with a dedicated status LED, set `UARTSWITCHCON_LED_GPIO` as a
+compiler definition to the GPIO wired to that LED.
+
+On the photographed PiShock PCB, **SW2 (IO0)** is the boot button and
+**SW1 (EN)** is reset. If automatic flashing fails, hold SW2, press and release
+SW1, then release SW2. Start the flash again. After flashing, press SW1
+with SW2 released to boot normally. The USB-C port uses a CH340G USB-to-UART
+bridge.
+
+Two LED packages are visible at D1 and D6. OpenShock's board definition
+confirms one firmware-controlled LED on GPIO2. The mapping between the
+physical packages and their electrical connections needs confirmation
+before adding another LED output.
+
+## Phone-only PiShock setup
+
+Set the repository's Pages source to GitHub Actions. A successful build on
+`master` publishes the installer with binaries and offsets from that build.
+The installer uses Chrome's WebUSB connection to the CH340G on Android.
+
+After flashing, reset with SW1. Open Controllers → Change Grip/Order on the
+Switch. On your phone, join the WPA2 network `UARTSwitchCon` with password
+`SwitchCon2023`, choose to stay connected if prompted, and open
+`http://192.168.4.1/`. The network accepts one station and the page runs
+entirely on the board. Use it in a trusted area since the default password is
+public. The firmware releases held inputs after about 350 ms without updates.
