@@ -197,3 +197,22 @@ The updater validates the app and writes the inactive slot before selecting
 it. The bootloader can return to the previous app if a pending update resets
 before the web server initializes. Use firmware from this project on a
 trusted local network. This build checks the ESP image and project metadata.
+
+### Update cheat lists independently
+
+Open **Game cheats and macros → Update lists from GitHub**. The browser
+downloads and validates `cheats/catalog.json` and saves the catalog for that
+browser and device address. The last saved catalog remains available
+offline. The original presets remain available if there is no saved catalog.
+Imported sequences are stored separately.
+
+To publish corrections, edit `cheats/catalog.json` on `master` and increment
+`revision`. Each game has an array of `Name: BUTTON BUTTON` entries.
+Groups are `[game, name, [cheat names in playback order]]` and must reference
+individual entries in the same game. Catalog-only changes do not run the
+firmware workflow.
+
+Try **Fast** during live gameplay if an otherwise correct code does not
+activate. Explicit `@milliseconds` timings, waits, and inter-code pauses are
+preserved. Use the Switch's controller button test to check D-pad directions
+and individual shoulder buttons if an entire game list fails.

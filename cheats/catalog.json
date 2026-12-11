@@ -1,0 +1,214 @@
+{
+  "schema": 1,
+  "revision": 1,
+  "games": {
+    "Vice City": [
+      "Weapon Set 1: R ZR L LEFT DOWN RIGHT UP LEFT DOWN RIGHT UP",
+      "Weapon Set 2: R ZR L ZR LEFT DOWN RIGHT UP LEFT DOWN DOWN LEFT",
+      "Weapon Set 3: R ZR L ZR LEFT DOWN RIGHT UP LEFT DOWN DOWN DOWN",
+      "Full Health (Instant): R ZR L A LEFT DOWN RIGHT UP LEFT DOWN RIGHT UP",
+      "Full Body Armor: R ZR L B LEFT DOWN RIGHT UP LEFT DOWN RIGHT UP",
+      "Cars Can Drive on Water: RIGHT ZR A R ZL Y R ZR",
+      "Better Handling: X R R LEFT R L ZR L",
+      "Instant Death: RIGHT ZL DOWN R LEFT LEFT R L ZL L",
+      "Flying Cars: RIGHT ZR A R ZL DOWN L R",
+      "Lower Wanted Level: R R A ZR UP DOWN UP DOWN UP DOWN",
+      "Raise Wanted Level: R R A ZR LEFT RIGHT LEFT RIGHT LEFT RIGHT",
+      "Car Explosion: ZR ZL R L ZL ZR Y X A X ZL L",
+      "Pedestrians Riot: DOWN LEFT UP LEFT B ZR R ZL L",
+      "Pedestrians Attack You: DOWN UP UP UP B ZR R ZL ZL",
+      "Pedestrians Carry Weapons: ZR R B X B X UP DOWN",
+      "Female Pedestrians Carry Weapons: RIGHT L A ZL LEFT B R L L B",
+      "Ladies' Man: A B L L ZR B B A X",
+      "Bloodring Banger: UP RIGHT RIGHT L RIGHT UP Y ZL",
+      "Bloodring Racer: DOWN R A ZL ZL B R L LEFT LEFT",
+      "Golf Caddy: A L UP R ZL B R L A B",
+      "Hotring Racer 1: R A ZR RIGHT L ZL B B Y R",
+      "Hotring Racer 2: R A ZR RIGHT L ZL B B Y R",
+      "Love Fist Limo: ZR UP ZL LEFT LEFT R L A RIGHT",
+      "Rhino (Tank): A A L A A A L ZL R X A X",
+      "Romero's Hearse: DOWN ZR DOWN R ZL LEFT R L LEFT RIGHT",
+      "Sabre Turbo: RIGHT ZL DOWN ZL ZL B R L A LEFT",
+      "Trashmaster: A R A R LEFT LEFT R L A RIGHT",
+      "Change Outfit: RIGHT RIGHT LEFT UP L ZL LEFT UP DOWN RIGHT",
+      "Candy Suxxx: A ZR DOWN R LEFT RIGHT R L B ZL",
+      "Hilary King: R A ZR L RIGHT R L B ZR",
+      "Ken Rosenberg: RIGHT L UP ZL L RIGHT R L B R",
+      "Lance Vance: A ZL LEFT B R L B L",
+      "Love Fist 1: DOWN L DOWN ZL LEFT B R L B B",
+      "Love Fist 2: R ZL ZR L RIGHT ZR LEFT B Y L",
+      "Mercedes: ZR L UP L RIGHT R RIGHT UP A X",
+      "Phil Cassady: RIGHT R UP ZR L RIGHT R L RIGHT A",
+      "Ricardo Diaz: L ZL R ZR DOWN L ZR ZL",
+      "Sonny Forelli: A L A ZL LEFT A R L B B",
+      "Sunny Weather: ZR B L L ZL ZL ZL X",
+      "Stormy Weather: ZR B L L ZL ZL ZL A",
+      "Foggy Weather: ZR B L L ZL ZL ZL B",
+      "Overcast Weather: ZR B L L ZL ZL ZL Y",
+      "Slow-Mo: X UP RIGHT DOWN Y ZR R",
+      "Fast Motion: X UP RIGHT DOWN ZL L Y",
+      "Quick Clock: A A L Y L Y Y Y L X A X",
+      "Increased Traffic: ZR A R ZL LEFT R L ZR ZL",
+      "Black Vehicles: A ZL UP R LEFT B R L LEFT A",
+      "Pink Vehicles: A L DOWN ZL LEFT B R L RIGHT A",
+      "All Traffic Lights Green: R UP ZL ZL LEFT R L R R"
+    ],
+    "San Andreas": [
+      "Health, Armor, and Money ($250,000): R ZR L B LEFT DOWN RIGHT UP LEFT DOWN RIGHT UP",
+      "Infinite Ammo: L R Y R LEFT ZR R LEFT Y DOWN L L",
+      "Weapons 1: R ZR L ZR LEFT DOWN RIGHT UP LEFT DOWN RIGHT UP",
+      "Weapons 2: R ZR L ZR LEFT DOWN RIGHT UP LEFT DOWN DOWN LEFT",
+      "Weapons 3: R ZR L ZR LEFT DOWN RIGHT UP LEFT DOWN DOWN DOWN",
+      "Wanted Level Down: R R A ZR UP DOWN UP DOWN UP DOWN",
+      "Wanted Level Up: R R A ZR LEFT RIGHT LEFT RIGHT LEFT RIGHT",
+      "Lock Wanted Level: A RIGHT A RIGHT LEFT Y X UP",
+      "Maximum Wanted Level: A RIGHT A RIGHT LEFT Y B DOWN",
+      "Pedestrian Riot: DOWN LEFT UP LEFT B ZR R ZL L",
+      "Chaos Mode: ZL RIGHT L X RIGHT RIGHT R L RIGHT L L L",
+      "Bounty on Your Head: DOWN UP UP UP B ZR R ZL ZL",
+      "Pedestrians Attack (With Guns): B L UP Y DOWN B ZL X DOWN R L L",
+      "Pedestrians Have Weapons: ZR R B X B X UP DOWN",
+      "All Pedestrians Are Elvis: L A X L L Y ZL UP DOWN LEFT",
+      "Beach Party Mode: UP UP DOWN DOWN Y A L R X DOWN",
+      "Funhouse Theme: X X L Y Y A Y DOWN A",
+      "Mega Jump: UP UP X X UP UP LEFT RIGHT Y ZR ZR",
+      "Spawn Rhino Tank: A A L A A A L ZL R X A X",
+      "Spawn Jetpack: L ZL R ZR UP DOWN LEFT RIGHT L ZL R ZR UP DOWN LEFT RIGHT",
+      "Spawn Hydra: X X Y A B L L DOWN UP",
+      "Spawn Hunter: A B L A A L A R ZR ZL L L",
+      "Spawn Stunt Plane: A UP L ZL DOWN R L L LEFT LEFT B X",
+      "Spawn Bloodring Banger: DOWN R A ZL ZL B R L LEFT LEFT",
+      "Spawn Vortex Hovercraft: X X Y A B L ZL DOWN DOWN",
+      "Spawn Parachute: LEFT RIGHT L ZL R ZR ZR UP DOWN RIGHT L",
+      "Spawn Monster: RIGHT UP R R R DOWN X X B A L L",
+      "Spawn Hotring Racer #1: R A ZR RIGHT L ZL B B Y R",
+      "Spawn Hotring Racer #2: ZR L A RIGHT L R RIGHT UP A ZR",
+      "Spawn Romero: DOWN ZR DOWN R ZL LEFT R L LEFT RIGHT",
+      "Spawn Stretch: ZR UP ZL LEFT LEFT R L A RIGHT",
+      "Spawn Trashmaster: A R A R LEFT LEFT R L A RIGHT",
+      "Spawn Caddy: A L UP R ZL B R L A B",
+      "Spawn Quad: LEFT LEFT DOWN DOWN UP UP Y A X R ZR",
+      "Spawn Dozer: ZR L L RIGHT RIGHT UP UP B L LEFT",
+      "Max Muscle: X UP UP LEFT RIGHT Y A LEFT",
+      "Max Fat: X UP UP LEFT RIGHT Y A DOWN",
+      "Minimum Muscle and Fat: X UP UP LEFT RIGHT Y A RIGHT",
+      "Infinite Lung Capacity: DOWN LEFT L DOWN DOWN ZR DOWN ZL DOWN",
+      "Maximum Respect: L R X DOWN ZR B L UP ZL ZL L L",
+      "Hitman Level For All Weapons: DOWN Y B LEFT R ZR LEFT DOWN DOWN L L L",
+      "Gang Control: ZL UP R R LEFT R R ZR RIGHT DOWN",
+      "Recruit Anyone (Pistol): DOWN Y UP ZR ZR UP RIGHT RIGHT UP",
+      "Always 9 PM: LEFT LEFT ZL R RIGHT Y Y L ZL B",
+      "Slow Motion: X UP RIGHT DOWN Y ZR R",
+      "Fast Motion: X UP RIGHT DOWN ZL L Y",
+      "Faster Clock: A A L Y L Y Y Y L X A X",
+      "Cloudy Weather: ZL DOWN DOWN LEFT Y LEFT ZR Y B R L L",
+      "Foggy Weather: ZR B L L ZL ZL ZL B",
+      "Stormy Weather: ZR B L L ZL ZL ZL A",
+      "Sunny Weather: ZR B L L ZL ZL ZL Y",
+      "Very Sunny Weather: ZR B L L ZL ZL ZL DOWN",
+      "Sandstorm: UP DOWN L L ZL ZL L ZL R ZR",
+      "Blow Up All Cars: ZR ZL R L ZL ZR Y X A X ZL L",
+      "Traffic Lights Stay Green: RIGHT R UP ZL ZL LEFT R L R R",
+      "Aggressive Traffic: ZR A R ZL LEFT R L ZR ZL",
+      "Increase Car Speed: RIGHT R UP ZL ZL LEFT R L R R",
+      "All Cars Have Nitrous: LEFT X R L UP Y X DOWN A ZL L L",
+      "Flying Boats: ZR A UP L RIGHT R RIGHT UP Y X",
+      "Drive on Water: RIGHT ZR A R ZL Y R ZR",
+      "Perfect Vehicle Handling: X R R LEFT R L ZR L",
+      "Super Bunny Hop: X Y A A Y A A L ZL ZL R ZR",
+      "Reduced Traffic: B DOWN UP ZR DOWN X L X LEFT",
+      "Pink Cars: A L DOWN ZL LEFT B R L RIGHT A",
+      "Black Cars: A ZL UP R LEFT B R L LEFT A",
+      "Sports Cars: UP L R UP RIGHT UP B ZL B L",
+      "Junk Cars: ZL RIGHT L UP B L ZL ZR R L L L"
+    ]
+  },
+  "groups": [
+    [
+      "Vice City",
+      "Restock and lose the cops",
+      [
+        "Full Health (Instant)",
+        "Full Body Armor",
+        "Weapon Set 2",
+        "Lower Wanted Level"
+      ]
+    ],
+    [
+      "Vice City",
+      "Tank escape",
+      [
+        "Full Body Armor",
+        "Lower Wanted Level",
+        "Rhino (Tank)"
+      ]
+    ],
+    [
+      "Vice City",
+      "Sunny street race",
+      [
+        "Sunny Weather",
+        "All Traffic Lights Green",
+        "Better Handling",
+        "Sabre Turbo"
+      ]
+    ],
+    [
+      "Vice City",
+      "Flying car getaway",
+      [
+        "Lower Wanted Level",
+        "Flying Cars",
+        "Sabre Turbo"
+      ]
+    ],
+    [
+      "San Andreas",
+      "Restock and lose the cops",
+      [
+        "Health, Armor, and Money ($250,000)",
+        "Weapons 2",
+        "Infinite Ammo",
+        "Wanted Level Down"
+      ]
+    ],
+    [
+      "San Andreas",
+      "Jetpack getaway",
+      [
+        "Health, Armor, and Money ($250,000)",
+        "Wanted Level Down",
+        "Spawn Jetpack"
+      ]
+    ],
+    [
+      "San Andreas",
+      "Hydra and parachute",
+      [
+        "Sunny Weather",
+        "Spawn Parachute",
+        "Spawn Hydra"
+      ]
+    ],
+    [
+      "San Andreas",
+      "Sunny street race",
+      [
+        "Sunny Weather",
+        "Traffic Lights Stay Green",
+        "Perfect Vehicle Handling",
+        "All Cars Have Nitrous",
+        "Spawn Hotring Racer #2"
+      ]
+    ],
+    [
+      "San Andreas",
+      "Tank escape",
+      [
+        "Health, Armor, and Money ($250,000)",
+        "Wanted Level Down",
+        "Spawn Rhino Tank"
+      ]
+    ]
+  ]
+}

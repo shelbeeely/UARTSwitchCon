@@ -54,10 +54,20 @@ a plus sign for chords, and @ for milliseconds.</p>
 <textarea id="cheat-text" placeholder="Game / Cheat: UP UP DOWN DOWN B+A WAIT@500 A@200"></textarea>
 <label for="cheat-file">Or choose a text file</label>
 <input id="cheat-file" type="file" accept=".txt,text/plain">
-<div class="row"><button id="import-cheats">Import</button></div>
+<div class="row">
+  <button id="import-cheats">Import</button>
+  <button id="refresh-cheats">Update lists from GitHub</button>
+</div>
+<p id="catalog-status" role="status"></p>
 <label for="cheats">Cheat sequence</label>
 <select id="cheats"></select>
 <p id="cheat-group-members"></p>
+<label for="cheat-speed">Playback speed</label>
+<select id="cheat-speed">
+  <option value="fast">Fast · 75 ms press, 40 ms gap</option>
+  <option value="normal" selected>Normal · 100 ms press, 90 ms gap</option>
+  <option value="slow">Slow · 140 ms press, 120 ms gap</option>
+</select>
 <div class="row">
   <button id="play-cheat" disabled>Play sequence</button>
   <button id="remove-cheat" disabled>Remove</button>
@@ -212,7 +222,7 @@ function parseCheats(text, limit = 50) {
       if (keys.filter(key => key.dataset.dir !== undefined).length > 1) {
         invalid('Use one direction per step.');
       }
-      return {keys, ms};
+      return {keys, ms, timed: duration !== undefined};
     });
     return {name, sequence, steps};
   });
@@ -293,9 +303,9 @@ const groupDefinitions = [
   ['San Andreas', 'Tank escape', ['Health, Armor, and Money ($250,000)', 'Wanted Level Down', 'Spawn Rhino Tank']],
 ];
 
-function makeGroups(presets) {
+function makeGroups(presets, definitions = groupDefinitions) {
   const byName = new Map(presets.map(cheat => [cheat.name, cheat]));
-  return groupDefinitions.map(([game, name, members]) => {
+  return definitions.map(([game, name, members]) => {
     const steps = [];
     for (const member of members) {
       const cheat = byName.get(`${game} / ${member}`);
@@ -312,16 +322,94 @@ async function loadBuiltIn(path) {
   if (!response.ok) throw new Error('Built-in cheats unavailable.');
   return parseCheats(await response.text(), 100);
 }
-Promise.all([loadBuiltIn('/vice-city.txt'), loadBuiltIn('/san-andreas.txt')])
-  .then(packs => {
-    builtInCheats = packs.flat();
-    try {
-      cheatGroups = makeGroups(builtInCheats);
-    } finally {
-      renderCheats();
+const catalogURL = 'https://raw.githubusercontent.com/shelbeeely/UARTSwitchCon/master/cheats/catalog.json';
+const catalogKey = 'uartswitchcon.catalog.v1';
+const catalogStatus = document.querySelector('#catalog-status');
+const refreshCheats = document.querySelector('#refresh-cheats');
+const catalogGames = ['Vice City', 'San Andreas'];
+let catalogRevision;
+
+function parseCatalog(text) {
+  if (text.length > 64000) throw new Error('Cheat catalog is too large.');
+  const data = JSON.parse(text);
+  if (data?.schema !== 1 || !Number.isSafeInteger(data.revision) || data.revision < 1 ||
+      !data.games || !Array.isArray(data.groups) || data.groups.length > 40) {
+    throw new Error('Unsupported cheat catalog.');
+  }
+  const presets = catalogGames.flatMap(game => {
+    const entries = data.games[game];
+    if (!Array.isArray(entries) || !entries.length || entries.length > 100 ||
+        entries.some(line => typeof line !== 'string' || /[\r\n]/.test(line) || !line.includes(':'))) {
+      throw new Error(`Invalid ${game} list.`);
     }
-  })
-  .catch(error => { cheatStatus.textContent = error.message; });
+    return parseCheats(entries.map(line => game + ' / ' + line).join('\n'), 100);
+  });
+  if (new Set(presets.map(cheat => cheat.name)).size !== presets.length ||
+      data.groups.some(group => !Array.isArray(group) || group.length !== 3 ||
+        !catalogGames.includes(group[0]) || typeof group[1] !== 'string' ||
+        !group[1].trim() || group[1].length > 100 ||
+        !Array.isArray(group[2]) || !group[2].length || group[2].length > 10 ||
+        group[2].some(member => typeof member !== 'string'))) {
+    throw new Error('Cheat catalog has duplicate cheats or invalid groups.');
+  }
+  return {revision: data.revision, presets, groups: makeGroups(presets, data.groups)};
+}
+
+function useCatalog(catalog) {
+  builtInCheats = catalog.presets;
+  cheatGroups = catalog.groups;
+  catalogRevision = catalog.revision;
+  const playing = Boolean(cheatRun);
+  if (!playing) cheatList.selectedIndex = -1;
+  renderCheats();
+}
+
+async function loadCatalog() {
+  try {
+    const cached = localStorage.getItem(catalogKey);
+    if (cached) {
+      useCatalog(parseCatalog(cached));
+      catalogStatus.textContent = `Saved catalog · Revision ${catalogRevision}`;
+      return;
+    }
+  } catch {
+    // An unreadable cache leaves the firmware's catalog available.
+  }
+  try {
+    const packs = await Promise.all([loadBuiltIn('/vice-city.txt'), loadBuiltIn('/san-andreas.txt')]);
+    if (catalogRevision !== undefined) return;
+    const presets = packs.flat();
+    useCatalog({presets, groups: makeGroups(presets)});
+    catalogStatus.textContent = 'Using the firmware’s built-in lists.';
+  } catch (error) {
+    if (catalogRevision === undefined) catalogStatus.textContent = error.message;
+  }
+}
+
+refreshCheats.addEventListener('click', async () => {
+  refreshCheats.disabled = true;
+  catalogStatus.textContent = 'Checking GitHub…';
+  try {
+    const response = await fetch(catalogURL, {cache: 'no-store', signal: AbortSignal.timeout(10000)});
+    if (!response.ok) throw new Error('GitHub catalog unavailable.');
+    const text = await response.text();
+    const catalog = parseCatalog(text);
+    let saved = true;
+    try {
+      localStorage.setItem(catalogKey, text);
+    } catch {
+      saved = false;
+    }
+    useCatalog(catalog);
+    catalogStatus.textContent = `Catalog updated · Revision ${catalog.revision}` +
+      (saved ? ' · Available offline' : ' · Available for this session');
+  } catch (error) {
+    catalogStatus.textContent = `${error.message} The previous list is still available.`;
+  } finally {
+    refreshCheats.disabled = false;
+  }
+});
+loadCatalog();
 
 document.querySelector('#import-cheats').addEventListener('click', async () => {
   try {
@@ -360,6 +448,8 @@ playCheat.addEventListener('click', async () => {
   const cheat = options[group]?.[Number(row)];
   if (!cheat) return;
   held.clear();
+  const speeds = {fast: [75, 40], normal: [100, 90], slow: [140, 120]};
+  const [pressMs, gapMs] = speeds[document.querySelector('#cheat-speed').value];
   const run = new AbortController();
   cheatRun = run;
   playCheat.textContent = 'Stop sequence';
@@ -370,13 +460,13 @@ playCheat.addEventListener('click', async () => {
     render();
     await send();
     if (run.signal.aborted) return;
-    await pause(step.ms, run.signal);
+    await pause(step.keys.length && !step.timed ? pressMs : step.ms, run.signal);
     if (run.signal.aborted) return;
     held.clear();
     render();
     await send();
     if (run.signal.aborted) return;
-    if (step.keys.length) await pause(90, run.signal);
+    if (step.keys.length) await pause(gapMs, run.signal);
   }
   if (run.signal.aborted) return;
   cheatRun = undefined;
