@@ -26,6 +26,11 @@ def package(root, destination, revision):
     backup, backup_size = entries[0, 0x11]
     otadata, otadata_size = entries[1, 0]
     application = build / "OpenSwitchPad.bin"
+    with application.open("rb") as image:
+        image.seek(48)  # App descriptor version field.
+        version = image.read(32).split(b"\\x00", 1)[0]
+    if version != ("pishock-ota-" + revision[:12]).encode():
+        raise ValueError("Firmware version does not match the installer manifest")
     if application.stat().st_size > min(slot_size, backup_size):
         raise ValueError("Application image exceeds an OTA slot")
     blank_otadata = build / "ota_data_initial.bin"
