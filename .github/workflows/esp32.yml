@@ -75,6 +75,18 @@ jobs:
       - name: Bundle Espressif's WebUSB flasher
         working-directory: esptool-js
         run: |
+          # This installer targets the classic ESP32. Read its ROM magic before
+          # sending any newer security-info commands.
+          python3 - <<'PYBUILD'
+          from pathlib import Path
+          path = Path("src/esploader.ts")
+          source = path.read_text()
+          start = source.index("  private async identifyChip(): Promise<ROM> {")
+          end = source.index("\n  }", start)
+          path.write_text(source[:start] +
+                          "  private async identifyChip(): Promise<ROM> {\n"
+                          "    return this.chipFromMagicValue();" + source[end:])
+          PYBUILD
           npm ci
           cp bundle.js ../pages/esptool.js
           cp LICENSE ../pages/esptool-LICENSE
