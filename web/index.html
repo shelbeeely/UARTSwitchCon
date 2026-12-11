@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UARTSwitchCon Installer</title>
+<style>
+  :root { color-scheme: dark; font: 17px system-ui; background: #12151e; color: #f2f2ff }
+  main { max-width: 40rem; margin: auto; padding: 1.5rem }
+  button { font: inherit; font-weight: bold; padding: .8rem 1rem; border: 0;
+    border-radius: .75rem; color: #141a31; background: #b7c5ff }
+  button:disabled { opacity: .55 }
+  pre { white-space: pre-wrap; overflow: auto; max-height: 14rem }
+</style>
+<main>
+<h1>Install UARTSwitchCon</h1>
+<p>For the PiShock 2023 with ESP32-WROOM-32D and CH340G. Use Chrome on Android and a USB-C data cable.</p>
+<p>Installing replaces the current firmware. Keep the board plugged in until installation finishes.</p>
+<p><label><input type="checkbox" id="manual"> Already in manual boot mode</label></p>
+<button id="install" disabled>Install PiShock firmware</button>
+<p id="status" role="status">Loading firmware information…</p>
+<details><summary>Installation log</summary><pre id="log"></pre></details>
+<h2>Manual boot mode</h2>
+<p>Hold <b>SW2 (IO0)</b>, tap <b>SW1 (EN)</b>, then release SW2. Select the manual boot mode checkbox and retry.</p>
+<h2>Play from your phone</h2>
+<ol>
+<li>Reset with SW1, then open <b>Controllers → Change Grip/Order</b> on your Switch.</li>
+<li>Join the <b>UARTSwitchCon</b> Wi-Fi network with password <code>SwitchCon2023</code>. If Android reports no internet, choose to stay connected.</li>
+<li>Open <a href="http://192.168.4.1/">http://192.168.4.1/</a> for the controller.</li>
+</ol>
+</main>
+<script type="module" src="./install.js"></script>
+</html>
