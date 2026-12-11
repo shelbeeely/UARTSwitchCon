@@ -1,5 +1,6 @@
 #ifdef UARTSWITCHCON_PHONE
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "esp_event_loop.h"
 #include "esp_http_server.h"
@@ -8,6 +9,7 @@
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/timers.h"
 #include "freertos/task.h"
 #include "mdns.h"
@@ -17,6 +19,25 @@ extern const char controller_html[] asm("_binary_controller_html_start");
 extern const char vice_city_txt[] asm("_binary_vice_city_txt_start");
 extern const char san_andreas_txt[] asm("_binary_san_andreas_txt_start");
 static QueueHandle_t input_queue;
+static SemaphoreHandle_t input_lock;
+
+// Packed phase: shared buttons, face buttons, D-pad, duration LE16 in ms.
+enum { PHASE_SIZE = 5, MAX_SEQUENCE_BYTES = 5120 };
+static uint8_t *sequence;
+static size_t sequence_size;
+static size_t next_phase;
+static TickType_t phase_started;
+static TickType_t phase_duration;
+
+static void clear_sequence(void) {
+  free(sequence);
+  sequence = NULL;
+}
+
+static unsigned phase_ms(const uint8_t *phase) {
+  return phase[3] | ((unsigned)phase[4] << 8);
+}
+
 static TimerHandle_t reconnect_timer;
 static char hostname[24] = "uartswitchcon";
 
@@ -80,12 +101,81 @@ static esp_err_t receive_input(httpd_req_t *req) {
   if (input[2] > 8) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid direction");
   }
+  xSemaphoreTake(input_lock, portMAX_DELAY);
+  clear_sequence();
   xQueueOverwrite(input_queue, input);
+  xSemaphoreGive(input_lock);
+  return httpd_resp_send(req, "", 0);
+}
+
+static esp_err_t start_sequence(httpd_req_t *req) {
+  const size_t size = req->content_len;
+  if (!management_request(req) || !size || size > MAX_SEQUENCE_BYTES ||
+      size % PHASE_SIZE != 0) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid sequence length");
+  }
+  uint8_t *phases = malloc(size);
+  if (!phases) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sequence memory unavailable");
+  if (!read_body(req, phases, size)) {
+    free(phases);
+    return ESP_FAIL;
+  }
+  unsigned total = 0;
+  for (size_t offset = 0; offset < size; offset += PHASE_SIZE) {
+    const uint8_t *phase = phases + offset;
+    const unsigned ms = phase_ms(phase);
+    total += ms;
+    if (phase[2] > 8 || ms < 35 || ms > 5000 || total > 120000) {
+      free(phases);
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid or too long sequence");
+    }
+  }
+  if (!phone_switch_connected()) {
+    free(phases);
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Pair the Switch before playing a sequence");
+  }
+  xSemaphoreTake(input_lock, portMAX_DELAY);
+  clear_sequence();
+  xQueueReset(input_queue);
+  sequence = phases;
+  sequence_size = size;
+  next_phase = 0;
+  phase_duration = 0;
+  xSemaphoreGive(input_lock);
   return httpd_resp_send(req, "", 0);
 }
 
 bool phone_read(uint8_t input[7]) {
-  return input_queue && xQueueReceive(input_queue, input, 0) == pdTRUE;
+  static const uint8_t neutral[7] = {0, 0, 8, 128, 128, 128, 128};
+  if (!input_queue || !input_lock) return false;
+  xSemaphoreTake(input_lock, portMAX_DELAY);
+  bool received = false;
+  if (!sequence) {
+    received = xQueueReceive(input_queue, input, 0) == pdTRUE;
+  } else {
+    const TickType_t now = xTaskGetTickCount();
+    const bool switch_connected = phone_switch_connected();
+    if (!switch_connected || now - phase_started >= phase_duration) {
+      memcpy(input, neutral, sizeof(neutral));
+      if (!switch_connected || next_phase == sequence_size) {
+        clear_sequence();
+      } else {
+        const uint8_t *phase = sequence + next_phase;
+        memcpy(input, phase, 3);
+        phase_started = now;
+        phase_duration = pdMS_TO_TICKS(phase_ms(phase));
+        next_phase += PHASE_SIZE;
+      }
+      received = true;
+    } else {
+      // Refresh a held phase so the normal input watchdog remains active.
+      memcpy(input, neutral, sizeof(neutral));
+      memcpy(input, sequence + next_phase - PHASE_SIZE, 3);
+      received = true;
+    }
+  }
+  xSemaphoreGive(input_lock);
+  return received;
 }
 
 static void reconnect(TimerHandle_t timer) {
@@ -116,12 +206,16 @@ static esp_err_t network_status(httpd_req_t *req) {
   wifi_config_t config;
   bool saved = esp_wifi_get_config(ESP_IF_WIFI_STA, &config) == ESP_OK &&
       config.sta.ssid[0];
-  char response[192];
+  xSemaphoreTake(input_lock, portMAX_DELAY);
+  bool sequence_active = sequence != NULL;
+  xSemaphoreGive(input_lock);
+  char response[224];
   snprintf(response, sizeof(response),
-           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s}",
+           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s}",
            ip, hostname, saved ? "true" : "false",
            esp_ota_get_app_description()->version,
-           phone_switch_connected() ? "true" : "false");
+           phone_switch_connected() ? "true" : "false",
+           sequence_active ? "true" : "false");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_type(req, "application/json");
   return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
@@ -219,8 +313,9 @@ static esp_err_t install_update(httpd_req_t *req) {
 
 void phone_start(void) {
   input_queue = xQueueCreate(1, 7);
+  input_lock = xSemaphoreCreateMutex();
   reconnect_timer = xTimerCreate("join-wifi", pdMS_TO_TICKS(4000), pdFALSE, NULL, reconnect);
-  if (!input_queue || !reconnect_timer) return;
+  if (!input_queue || !input_lock || !reconnect_timer) return;
   tcpip_adapter_init();
   ESP_ERROR_CHECK(esp_event_loop_init(wifi_event, NULL));
   wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
@@ -251,6 +346,7 @@ void phone_start(void) {
   httpd_handle_t server = NULL;
   httpd_config_t http = HTTPD_DEFAULT_CONFIG();
   http.stack_size = 6144;
+  http.max_uri_handlers = 9;
   http.recv_wait_timeout = 1;
   http.send_wait_timeout = 1;
   ESP_ERROR_CHECK(httpd_start(&server, &http));
@@ -258,6 +354,8 @@ void phone_start(void) {
   const httpd_uri_t input = {.uri = "/input", .method = HTTP_POST, .handler = receive_input};
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &page));
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &input));
+  const httpd_uri_t macro = {.uri = "/sequence", .method = HTTP_POST, .handler = start_sequence};
+  ESP_ERROR_CHECK(httpd_register_uri_handler(server, &macro));
   const httpd_uri_t vice_city = {
     .uri = "/vice-city.txt", .method = HTTP_GET, .handler = show_cheats,
     .user_ctx = (void *)vice_city_txt,

@@ -230,3 +230,17 @@ Enable gamepad** in the Controller tab. The page forwards standard-mapped
 controllers exposed by the browser's Gamepad API. The UI reports when the
 browser does not expose a standard mapping. The ESP32 also accepts the
 original three-byte web input packets from existing clients.
+
+
+### Controller layout and cheat playback
+
+Choose **Auto**, **Vertical**, or **Horizontal** in the Controller tab.
+Auto follows the phone's orientation. Choose a game in **Cheats** to see
+its individual codes and groups, or choose **Imported sequences** for
+custom codes.
+
+Play a code during live gameplay. The page sends the full sequence to
+the PiShock in one request. The device schedules the presses and
+releases locally and stops if the Switch disconnects. A new manual input
+or **Stop sequence** cancels playback. The completion message means the
+controller sent the sequence. Watch the game for activation.

@@ -52,12 +52,30 @@
     .board { --key: 34px; padding: .45rem; gap: .2rem }
     .center button { min-width: 2.15rem }
   }
-  @media (orientation: landscape) and (max-height: 520px) {
-    .board { --key: clamp(34px, 9vh, 44px) }
-    .left-bank, .right-bank { grid-auto-flow: column; align-items: center; gap: .4rem }
-    .stick { width: clamp(65px, 22vh, 100px) }
-    .center { grid-template-columns: repeat(2, 1fr) }
-    .views { margin-bottom: .35rem }
+  #play[data-layout="horizontal"] .board {
+    --key: clamp(30px, 8vmin, 46px);
+    grid-template-areas: "triggers triggers triggers" "left right right" "center center center";
+    grid-template-columns: 1fr 0 1fr;
+  }
+  #play[data-layout="horizontal"] .center { grid-template-columns: repeat(4, 1fr); }
+  #play[data-layout="horizontal"] .stick { width: clamp(58px, 19vmin, 104px); }
+  .layout-label { display: flex; align-items: center; gap: .6rem; margin: 0 0 .55rem; }
+  .layout-label select { width: auto; min-height: 2.75rem; margin: 0; }
+  @media (min-width: 620px) {
+    #play[data-layout="horizontal"] .board {
+      grid-template-areas: "triggers triggers triggers" "left center right";
+      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    }
+    #play[data-layout="horizontal"] .left-bank,
+    #play[data-layout="horizontal"] .right-bank {
+      grid-template-columns: repeat(2, auto);
+      align-items: center;
+      align-self: stretch;
+      gap: .4rem;
+    }
+    #play[data-layout="horizontal"] .left-bank .cross { grid-area: 1 / 2 / span 2; }
+    #play[data-layout="horizontal"] .right-bank .cross { grid-area: 1 / 1 / span 2; }
+    #play[data-layout="horizontal"] .center { grid-template-columns: repeat(2, 1fr); }
   }
 </style>
 <main>
@@ -67,6 +85,13 @@
   <button type="button" data-view="setup" aria-pressed="false">Setup</button>
 </nav>
 <section id="play" class="view" aria-label="Switch controller">
+<label class="layout-label">Layout
+  <select id="controller-layout">
+    <option value="auto">Auto</option>
+    <option value="vertical">Vertical</option>
+    <option value="horizontal">Horizontal</option>
+  </select>
+</label>
 <div class="board">
 <div class="shoulders">
   <button data-face="64">ZL</button><button data-face="16">L</button>
@@ -110,6 +135,12 @@
 <section id="macros" class="view panel" aria-label="Game cheats" hidden>
 <button id="refresh-cheats">Update lists from GitHub</button>
 <p id="catalog-status" role="status"></p>
+<label for="cheat-game">Game</label>
+<select id="cheat-game">
+  <option>Vice City</option>
+  <option>San Andreas</option>
+  <option value="imported">Imported sequences</option>
+</select>
 <label for="cheats">Cheat sequence</label>
 <select id="cheats"></select>
 <p id="cheat-group-members"></p>
@@ -470,30 +501,40 @@ function parseCheats(text, limit = 50) {
   });
 }
 
+const cheatGame = document.querySelector('#cheat-game');
+const gameKey = 'uartswitchcon.cheat-game';
+try { cheatGame.value = localStorage.getItem(gameKey) || 'Vice City'; } catch {}
+if (!cheatGame.value) cheatGame.value = 'Vice City';
+
 function renderCheats() {
+  const game = cheatGame.value;
   const selected = cheatList.value;
-  const sections = ['Vice City', 'San Andreas'].flatMap(game => {
-    const presets = document.createElement('optgroup');
-    presets.label = game + ' · Individual cheats';
+  const entries = document.createElement('optgroup');
+  entries.label = game === 'imported' ? 'Imported' : 'Individual cheats';
+  if (game === 'imported') {
+    cheats.forEach((cheat, index) => entries.append(new Option(cheat.name, `saved:${index}`)));
+  } else {
     builtInCheats.forEach((cheat, index) => {
       if (cheat.name.startsWith(game + ' / ')) {
-        presets.append(new Option(cheat.name.slice(game.length + 3), `preset:${index}`));
+        entries.append(new Option(cheat.name.slice(game.length + 3), `preset:${index}`));
       }
     });
-    const groups = document.createElement('optgroup');
-    groups.label = game + ' · Groups';
-    cheatGroups.forEach((cheat, index) => {
-      if (cheat.game === game) groups.append(new Option(cheat.name, `group:${index}`));
-    });
-    return [groups, presets];
+  }
+  const groups = document.createElement('optgroup');
+  groups.label = 'Groups';
+  cheatGroups.forEach((cheat, index) => {
+    if (cheat.game === game) groups.append(new Option(cheat.name, `group:${index}`));
   });
-  const saved = document.createElement('optgroup');
-  saved.label = 'Imported';
-  saved.append(...cheats.map((cheat, index) => new Option(cheat.name, `saved:${index}`)));
-  cheatList.replaceChildren(...[...sections, saved].filter(group => group.children.length));
+  cheatList.replaceChildren(...[entries, groups].filter(group => group.children.length));
   if ([...cheatList.options].some(option => option.value === selected)) cheatList.value = selected;
   updateCheatButtons();
 }
+cheatGame.addEventListener('change', () => {
+  if (cheatRun) releaseAll();
+  try { localStorage.setItem(gameKey, cheatGame.value); } catch {}
+  renderCheats();
+});
+
 function updateCheatButtons() {
   playCheat.disabled = !cheatList.value;
   removeCheat.disabled = !cheatList.value.startsWith('saved:');
@@ -662,6 +703,7 @@ document.querySelector('#import-cheats').addEventListener('click', async () => {
     for (const cheat of imported) merged.set(cheat.name, cheat);
     const next = [...merged.values()];
     parseCheats(next.map(cheat => `${cheat.name}: ${cheat.sequence}`).join('\n'));
+    cheatGame.value = 'imported';
     saveCheats(next);
     cheatFile.value = '';
     cheatText.value = '';
@@ -680,6 +722,26 @@ removeCheat.addEventListener('click', () => {
     cheatStatus.textContent = error.message;
   }
 });
+function encodeSequence(steps, pressMs, gapMs) {
+  const bytes = [];
+  function add(shared, face, dpad, ms) {
+    bytes.push(shared, face, dpad, ms & 255, ms >> 8);
+  }
+  // Start with neutral while the normal Switch report loop becomes active.
+  add(0, 0, 8, 150);
+  for (const step of steps) {
+    let shared = 0, face = 0, dpad = 8;
+    for (const key of step.keys) {
+      shared |= Number(key.dataset.shared || 0);
+      face |= Number(key.dataset.face || 0);
+      if (key.dataset.dir !== undefined) dpad = Number(key.dataset.dir);
+    }
+    add(shared, face, dpad, step.keys.length && !step.timed ? pressMs : step.ms);
+    if (step.keys.length) add(0, 0, 8, gapMs);
+  }
+  return new Uint8Array(bytes);
+}
+
 playCheat.addEventListener('click', async () => {
   if (cheatRun) {
     releaseAll();
@@ -695,25 +757,40 @@ playCheat.addEventListener('click', async () => {
   const run = new AbortController();
   cheatRun = run;
   playCheat.textContent = 'Stop sequence';
-  cheatStatus.textContent = `Playing ${cheat.name}…`;
-  for (const step of cheat.steps) {
+  cheatStatus.textContent = `Sending ${cheat.name}…`;
+  try {
+    await pending;
     if (run.signal.aborted) return;
-    for (const button of step.keys) held.set(button, button);
-    render();
-    await send();
-    if (run.signal.aborted) return;
-    await pause(step.keys.length && !step.timed ? pressMs : step.ms, run.signal);
-    if (run.signal.aborted) return;
-    held.clear();
-    render();
-    await send();
-    if (run.signal.aborted) return;
-    if (step.keys.length) await pause(gapMs, run.signal);
+    const response = await fetch('/sequence', {
+      method: 'POST', headers: {'X-UARTSwitchCon': '1'},
+      body: encodeSequence(cheat.steps, pressMs, gapMs),
+      signal: AbortSignal.timeout(4000)
+    });
+    if (run.signal.aborted) {
+      if (response.ok && !cheatRun) send();
+      return;
+    }
+    if (!response.ok) throw new Error(await response.text());
+    cheatStatus.textContent = `Playing ${cheat.name}…`;
+    while (!run.signal.aborted) {
+      const state = await loadUpdateResource('/status', 2500).then(reply => reply.json());
+      if (run.signal.aborted) return;
+      if (!state.paired) throw new Error('Switch disconnected. Sequence stopped.');
+      if (!state.sequence) break;
+      await pause(300, run.signal);
+    }
+    if (!run.signal.aborted) cheatStatus.textContent = 'Inputs sent. Check the game for confirmation.';
+  } catch (error) {
+    if (!run.signal.aborted) {
+      releaseAll();
+      cheatStatus.textContent = error.message;
+    }
+  } finally {
+    if (cheatRun === run) {
+      cheatRun = undefined;
+      playCheat.textContent = 'Play sequence';
+    }
   }
-  if (run.signal.aborted) return;
-  cheatRun = undefined;
-  playCheat.textContent = 'Play sequence';
-  cheatStatus.textContent = 'Sequence finished.';
 });
 
 const settings = document.querySelector('#settings');
@@ -887,6 +964,28 @@ installUpdate.addEventListener('click', async () => {
     updateInstallButton();
   }
 });
+
+const controllerLayout = document.querySelector('#controller-layout');
+const landscapeQuery = matchMedia('(orientation: landscape)');
+const layoutKey = 'uartswitchcon.controller-layout';
+try { controllerLayout.value = localStorage.getItem(layoutKey) || 'auto'; } catch {}
+if (!controllerLayout.value) controllerLayout.value = 'auto';
+function applyLayout() {
+  const mode = controllerLayout.value;
+  document.querySelector('#play').dataset.layout =
+    mode === 'auto' ? (landscapeQuery.matches ? 'horizontal' : 'vertical') : mode;
+}
+controllerLayout.addEventListener('change', () => {
+  releaseAll();
+  try { localStorage.setItem(layoutKey, controllerLayout.value); } catch {}
+  applyLayout();
+});
+landscapeQuery.addEventListener('change', () => {
+  if (controllerLayout.value !== 'auto') return;
+  if (!document.querySelector('#play').hidden) releaseAll();
+  applyLayout();
+});
+applyLayout();
 
 document.querySelector('#release').addEventListener('click', releaseAll);
 window.addEventListener('blur', releaseAll);
