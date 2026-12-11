@@ -4,60 +4,111 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>UARTSwitchCon Controller</title>
 <style>
-  :root { color-scheme: dark; font: 17px system-ui; background: #12151e; color: #f2f2ff }
-  main { max-width: 34rem; margin: auto; padding: 1rem }
-  .pad { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap }
-  .cross { display: grid; grid-template: repeat(3, 3.3rem) / repeat(3, 3.3rem); gap: .25rem }
+  :root { color-scheme: dark; font: 16px system-ui; background: #141519; color: #efedf4 }
+  * { box-sizing: border-box }
+  [hidden] { display: none !important }
+  body { margin: 0 }
+  main { max-width: 48rem; margin: auto; padding: .65rem clamp(.65rem, 3vw, 1.5rem) 1rem }
+  .views { display: grid; grid-template-columns: repeat(3, 1fr); gap: .3rem; margin-bottom: .65rem }
+  button, select, textarea, input { font: inherit }
+  button { min-height: 2.75rem; font-weight: 650; color: inherit; background: #292a34;
+    border: 1px solid #575965; border-radius: .65rem; padding: .35rem .6rem }
+  button:disabled { opacity: .56 }
+  button[aria-pressed=true], .primary { background: #d7c5ff; color: #251840; border-color: #d7c5ff }
+  button[data-face], button[data-dir], button[data-shared], .stick { touch-action: none; user-select: none }
+  .board { --key: clamp(34px, 9vw, 59px); gap: .65rem; display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-areas: "triggers triggers triggers" "left center right"; align-items: start;
+    border-radius: 1.35rem; border: 1px solid #383945; background: #1e1f27; padding: .65rem }
+  .shoulders { grid-area: triggers; display: grid; grid-template-columns: repeat(4, 1fr); gap: .35rem }
+  .left-bank, .right-bank { display: grid; justify-items: center; gap: .55rem }
+  .left-bank { grid-area: left } .right-bank { grid-area: right }
+  .center { grid-area: center; display: grid; gap: .45rem; align-self: center }
+  .center button { min-width: 2.75rem; padding: .25rem }
+  .cross { display: grid; grid-template: repeat(3, var(--key)) / repeat(3, var(--key)); gap: .12rem }
+  .cross button { padding: 0; min-height: 0; min-width: 0; font-size: 1.05rem }
   .up { grid-area: 1 / 2 } .left { grid-area: 2 / 1 }
   .right { grid-area: 2 / 3 } .down { grid-area: 3 / 2 }
-  button { font: inherit; font-weight: bold; background: #292e42; color: inherit;
-    border: 1px solid #68718c; border-radius: .75rem; min-height: 3rem; min-width: 4rem;
-    touch-action: none; user-select: none }
-  .cross button { min-width: 0 }
-  [aria-pressed=true] { background: #b7c5ff; color: #141a31 }
-  textarea, select { display: block; width: 100%; box-sizing: border-box; font: inherit; margin: .5rem 0 }
+  .face button { border-radius: 50% }
+  .stick { width: clamp(76px, 22vw, 132px); aspect-ratio: 1; display: grid; place-items: center;
+    border: 1px solid #666275; border-radius: 50%; background: #16171e; padding: 0 }
+  .stick span { width: 48%; aspect-ratio: 1; border-radius: 50%; border: 1px solid #af9ecc;
+    background: #424054; pointer-events: none;
+    transform: translate(var(--x, 0),var(--y, 0)) }
+  .stick[data-active=true] span { background: #b09be2 }
+  .play-footer { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; justify-content: space-between }
+  .play-footer p { flex: 1; min-width: 9rem; font-size: .875rem; margin: .45rem 0 }
+  .release { color: #ffcad2 }
+  textarea, select, input:not([type=checkbox]) { display: block; width: 100%; margin: .35rem 0 .65rem;
+    border: 1px solid #575965; border-radius: .55rem; background: #24252e; color: inherit; padding: .6rem }
   textarea { min-height: 5rem }
-
   label { display: block; margin-top: .65rem }
-  input { display: block; box-sizing: border-box; width: 100%; padding: .65rem; font: inherit }
-  a { color: #b7c5ff }
-  .row { display: flex; gap: .5rem; flex-wrap: wrap; margin: 1rem 0 }
+  a { color: #d7c5ff }
+  .row { display: flex; gap: .5rem; flex-wrap: wrap; margin: .65rem 0 }
+  .panel { max-width: 34rem; margin-inline: auto }
+  details { padding: .5rem 0 }
+  summary { cursor: pointer; min-height: 2rem }
+  @media (max-width: 370px) {
+    .board { --key: 34px; padding: .45rem; gap: .2rem }
+    .center button { min-width: 2.15rem }
+  }
+  @media (orientation: landscape) and (max-height: 520px) {
+    .board { --key: clamp(34px, 9vh, 44px) }
+    .left-bank, .right-bank { grid-auto-flow: column; align-items: center; gap: .4rem }
+    .stick { width: clamp(65px, 22vh, 100px) }
+    .center { grid-template-columns: repeat(2, 1fr) }
+    .views { margin-bottom: .35rem }
+  }
 </style>
 <main>
-<h1>Switch controller</h1>
-<p role="status" id="status">Touch a button to send input.</p>
-<div class="row">
-  <button data-face="16">L</button><button data-face="32">R</button>
-  <button data-face="64">ZL</button><button data-face="128">ZR</button>
+<nav class="views" aria-label="Controller views">
+  <button type="button" data-view="play" aria-pressed="true">Controller</button>
+  <button type="button" data-view="macros" aria-pressed="false">Cheats</button>
+  <button type="button" data-view="setup" aria-pressed="false">Setup</button>
+</nav>
+<section id="play" class="view" aria-label="Switch controller">
+<div class="board">
+<div class="shoulders">
+  <button data-face="64">ZL</button><button data-face="16">L</button>
+  <button data-face="32">R</button><button data-face="128">ZR</button>
 </div>
-<div class="pad">
+<div class="left-bank">
+  <button class="stick" data-stick="0" aria-label="Left analog stick"><span></span></button>
+  <button data-shared="4">L3</button>
   <div class="cross" aria-label="Direction controls">
     <button class="up" data-dir="0" aria-label="Up">↑</button>
     <button class="left" data-dir="6" aria-label="Left">←</button>
     <button class="right" data-dir="2" aria-label="Right">→</button>
     <button class="down" data-dir="4" aria-label="Down">↓</button>
   </div>
-  <div class="cross" aria-label="Face buttons">
+</div>
+<div class="right-bank">
+  <div class="cross face" aria-label="Face buttons">
     <button class="up" data-face="8">X</button>
     <button class="left" data-face="1">Y</button>
     <button class="right" data-face="4">A</button>
     <button class="down" data-face="2">B</button>
   </div>
+  <button class="stick" data-stick="2" aria-label="Right analog stick"><span></span></button>
+  <button data-shared="8">R3</button>
 </div>
-<div class="row"><button data-shared="1">−</button><button data-shared="2">+</button></div>
-<button id="release">Release all</button>
+<div class="center">
+  <button data-shared="1">−</button><button data-shared="2">+</button>
+  <button data-shared="32">Capture</button><button data-shared="16">Home</button>
+</div>
+</div>
+<div class="play-footer">
+  <p role="status" id="status">Touch a button to send input.</p>
+  <button class="release" id="release">Release all</button>
+</div>
 <details>
-<summary>Game cheats and macros</summary>
-<p>Paste one sequence per line, or choose a text file. Use spaces between presses,
-a plus sign for chords, and @ for milliseconds.</p>
-<label for="cheat-text">Sequences</label>
-<textarea id="cheat-text" placeholder="Game / Cheat: UP UP DOWN DOWN B+A WAIT@500 A@200"></textarea>
-<label for="cheat-file">Or choose a text file</label>
-<input id="cheat-file" type="file" accept=".txt,text/plain">
-<div class="row">
-  <button id="import-cheats">Import</button>
-  <button id="refresh-cheats">Update lists from GitHub</button>
-</div>
+<summary>Physical gamepad</summary>
+<button type="button" id="toggle-gamepad" aria-pressed="false">Enable gamepad</button>
+<p id="gamepad-status" role="status">Connect a controller to this phone first.</p>
+</details>
+</section>
+<section id="macros" class="view panel" aria-label="Game cheats" hidden>
+<button id="refresh-cheats">Update lists from GitHub</button>
 <p id="catalog-status" role="status"></p>
 <label for="cheats">Cheat sequence</label>
 <select id="cheats"></select>
@@ -73,9 +124,22 @@ a plus sign for chords, and @ for milliseconds.</p>
   <button id="remove-cheat" disabled>Remove</button>
 </div>
 <p id="cheat-status" role="status"></p>
+<details>
+<summary>Import custom sequences</summary>
+<p>Paste one sequence per line, or choose a text file. Use spaces between presses,
+a plus sign for chords, and @ for milliseconds.</p>
+<label for="cheat-text">Sequences</label>
+<textarea id="cheat-text" placeholder="Game / Cheat: UP UP DOWN DOWN B+A WAIT@500 A@200"></textarea>
+<label for="cheat-file">Or choose a text file</label>
+<input id="cheat-file" type="file" accept=".txt,text/plain">
+<div class="row">
+  <button id="import-cheats">Import</button>
+</div>
 </details>
+</section>
 
-<details id="settings">
+<section id="setup" class="view panel" aria-label="Setup" hidden>
+<details id="settings" open>
 <summary>Wi-Fi and Switch pairing</summary>
 <h2>Home Wi-Fi</h2>
 <p id="network-status" role="status">Checking network…</p>
@@ -110,12 +174,45 @@ If the console asks, press and hold L + R below.</p>
 </div>
 <label>Or choose an OTA firmware file<input id="update-file" type="file" accept=".bin"></label>
 </details>
+</section>
 </main>
 <script>
 const held = new Map();
 const status = document.querySelector('#status');
 let pending;
 let dirty = false;
+const activeSticks = new Map();
+const axes = [0, 0, 0, 0];
+let gamepadEnabled = false;
+let gamepadInput = [0, 0, 8, 0, 0, 0, 0];
+let gamepadFrame = 0;
+
+function axisByte(axis) {
+  return Math.abs(axis) < .08 ? 128 : Math.round(128 + axis * (axis < 0 ? 128 : 127));
+}
+
+function direction(up, right, down, left) {
+  const x = Number(right) - Number(left);
+  const y = Number(down) - Number(up);
+  return [[7, 0, 1], [6, 8, 2], [5, 4, 3]][y + 1][x + 1];
+}
+
+function inputFrame() {
+  const state = new Uint8Array([gamepadInput[0], gamepadInput[1], gamepadInput[2], 128, 128, 128, 128]);
+  const directions = new Set();
+  for (const button of held.values()) {
+    state[0] |= Number(button.dataset.shared || 0);
+    state[1] |= Number(button.dataset.face || 0);
+    if (button.dataset.dir !== undefined) directions.add(Number(button.dataset.dir));
+  }
+  if (directions.size) {
+    state[2] = direction(directions.has(0), directions.has(2), directions.has(4), directions.has(6));
+  }
+  for (let i = 0; i < 4; ++i) {
+    state[i + 3] = axisByte(activeSticks.has(i & ~1) ? axes[i] : gamepadInput[i + 3]);
+  }
+  return state;
+}
 
 function send() {
   dirty = true;
@@ -126,12 +223,7 @@ function send() {
 async function flushInput() {
   while (dirty) {
     dirty = false;
-    const state = new Uint8Array([0, 0, 8]);
-    for (const button of held.values()) {
-      state[0] |= Number(button.dataset.shared || 0);
-      state[1] |= Number(button.dataset.face || 0);
-      if (button.dataset.dir !== undefined) state[2] = Number(button.dataset.dir);
-    }
+    const state = inputFrame();
     try {
       const response = await fetch('/input', {
         method: 'POST', headers: {'Content-Type': 'application/octet-stream'},
@@ -143,6 +235,8 @@ async function flushInput() {
       status.textContent = 'Input link lost. Check your Wi-Fi connection.';
       stopCheat();
       held.clear();
+      resetSticks();
+      stopGamepad();
       render();
     }
   }
@@ -156,18 +250,49 @@ function render() {
 function releaseAll() {
   stopCheat();
   held.clear();
+  resetSticks();
+  stopGamepad();
   render();
   send();
 }
 for (const button of buttons) {
   button.setAttribute('aria-pressed', 'false');
   button.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
     event.preventDefault();
     if (cheatRun) releaseAll();
     button.setPointerCapture(event.pointerId);
     held.set(event.pointerId, button);
     render();
     send();
+  });
+  if (button.dataset.dir !== undefined) {
+    button.addEventListener('pointermove', event => {
+      if (!held.has(event.pointerId)) return;
+      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-dir]');
+      if (target && target !== held.get(event.pointerId)) {
+        held.set(event.pointerId, target);
+        render();
+        send();
+      }
+    });
+  }
+  button.addEventListener('keydown', event => {
+    if (event.key !== ' ' && event.key !== 'Enter') return;
+    event.preventDefault();
+    if (event.repeat) return;
+    if (cheatRun) releaseAll();
+    held.set(button, button);
+    render();
+    send();
+  });
+  button.addEventListener('keyup', event => {
+    if (event.key !== ' ' && event.key !== 'Enter') return;
+    event.preventDefault();
+    if (held.delete(button)) {
+      render();
+      send();
+    }
   });
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
     button.addEventListener(type, event => {
@@ -177,8 +302,125 @@ for (const button of buttons) {
       }
     });
   }
+  button.addEventListener('blur', () => {
+    if (held.delete(button)) {
+      render();
+      send();
+    }
+  });
   button.addEventListener('contextmenu', event => event.preventDefault());
 }
+const sticks = [...document.querySelectorAll('[data-stick]')];
+function paintStick(stick, x, y) {
+  stick.style.setProperty('--x', `${x}px`);
+  stick.style.setProperty('--y', `${y}px`);
+}
+function resetSticks() {
+  activeSticks.clear();
+  axes.fill(0);
+  for (const stick of sticks) {
+    paintStick(stick, 0, 0);
+    stick.dataset.active = 'false';
+  }
+}
+for (const stick of sticks) {
+  const axis = Number(stick.dataset.stick);
+  function move(event) {
+    const drag = activeSticks.get(axis);
+    if (drag?.id !== event.pointerId) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    const distance = Math.max(drag.radius, Math.hypot(dx, dy));
+    axes[axis] = dx / distance;
+    axes[axis + 1] = dy / distance;
+    paintStick(stick, axes[axis] * drag.radius, axes[axis + 1] * drag.radius);
+    send();
+  }
+  stick.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || activeSticks.has(axis)) return;
+    event.preventDefault();
+    if (cheatRun) releaseAll();
+    const rect = stick.getBoundingClientRect();
+    activeSticks.set(axis, {id: event.pointerId,
+      x: event.clientX, y: event.clientY, radius: rect.width * .24});
+    stick.setPointerCapture(event.pointerId);
+    stick.dataset.active = 'true';
+    move(event);
+  });
+  stick.addEventListener('pointermove', move);
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    stick.addEventListener(type, event => {
+      if (activeSticks.get(axis)?.id !== event.pointerId) return;
+      activeSticks.delete(axis);
+      axes[axis] = axes[axis + 1] = 0;
+      paintStick(stick, 0, 0);
+      stick.dataset.active = 'false';
+      send();
+    });
+  }
+  stick.addEventListener('contextmenu', event => event.preventDefault());
+}
+
+const gamepadToggle = document.querySelector('#toggle-gamepad');
+const gamepadStatus = document.querySelector('#gamepad-status');
+function stopGamepad() {
+  if (!gamepadEnabled) return;
+  gamepadEnabled = false;
+  cancelAnimationFrame(gamepadFrame);
+  gamepadInput = [0, 0, 8, 0, 0, 0, 0];
+  gamepadToggle.textContent = 'Enable gamepad';
+  gamepadToggle.setAttribute('aria-pressed', 'false');
+  gamepadStatus.textContent = 'Gamepad input off.';
+}
+
+function mapGamepad(gamepad) {
+  const pressed = index => Boolean(gamepad.buttons[index]?.pressed);
+  const face = [2, 4, 1, 8, 16, 32, 64, 128]
+    .reduce((mask, bit, index) => pressed(index) ? mask | bit : mask, 0);
+  const shared = [8, 9, 10, 11, 16]
+    .reduce((mask, button, index) => pressed(button) ? mask | (1 << index) : mask, 0);
+  return [shared, face, direction(pressed(12), pressed(15), pressed(13), pressed(14)),
+    ...[0, 1, 2, 3].map(index => gamepad.axes[index] || 0)];
+}
+
+function pollGamepad() {
+  if (!gamepadEnabled) return;
+  const devices = Array.from(navigator.getGamepads()).filter(Boolean);
+  const gamepad = devices.find(device => device.mapping === 'standard');
+  const next = gamepad ? mapGamepad(gamepad) : [0, 0, 8, 0, 0, 0, 0];
+  if (next.some((value, index) => value !== gamepadInput[index])) {
+    gamepadInput = next;
+    send();
+  }
+  const message = gamepad ? 'Gamepad connected.' : devices.length
+    ? 'Chrome sees the controller but does not expose a standard button map.'
+    : 'Press a button on a controller paired to your phone.';
+  if (gamepadStatus.textContent !== message) gamepadStatus.textContent = message;
+  gamepadFrame = requestAnimationFrame(pollGamepad);
+}
+
+gamepadToggle.addEventListener('click', () => {
+  if (gamepadEnabled) {
+    stopGamepad();
+    send();
+    return;
+  }
+  if (typeof navigator.getGamepads !== 'function') {
+    gamepadStatus.textContent = 'Gamepad access is unavailable on this page in this browser.';
+    return;
+  }
+  releaseAll();
+  gamepadEnabled = true;
+  gamepadToggle.setAttribute('aria-pressed', 'true');
+  gamepadToggle.textContent = 'Disable gamepad';
+  try {
+    pollGamepad();
+  } catch {
+    stopGamepad();
+    gamepadStatus.textContent = 'Gamepad access was blocked by this browser.';
+  }
+});
+
 const cheatText = document.querySelector('#cheat-text');
 const cheatFile = document.querySelector('#cheat-file');
 const cheatList = document.querySelector('#cheats');
@@ -447,7 +689,7 @@ playCheat.addEventListener('click', async () => {
   const options = {preset: builtInCheats, group: cheatGroups, saved: cheats};
   const cheat = options[group]?.[Number(row)];
   if (!cheat) return;
-  held.clear();
+  releaseAll();
   const speeds = {fast: [75, 40], normal: [100, 90], slow: [140, 120]};
   const [pressMs, gapMs] = speeds[document.querySelector('#cheat-speed').value];
   const run = new AbortController();
@@ -562,8 +804,21 @@ pair.addEventListener('click', async () => {
     pair.disabled = false;
   }
 });
-settings.addEventListener('toggle', () => { if (settings.open) updateSettings(); });
-setInterval(() => { if (settings.open && !document.hidden) updateSettings(); }, 4000);
+const setupActive = () => settings.open && !document.querySelector('#setup').hidden;
+settings.addEventListener('toggle', () => { if (setupActive()) updateSettings(); });
+setInterval(() => { if (setupActive() && !document.hidden) updateSettings(); }, 4000);
+const views = [...document.querySelectorAll('.view')];
+const viewButtons = [...document.querySelectorAll('[data-view]')];
+for (const button of viewButtons) {
+  button.addEventListener('click', () => {
+    const target = button.dataset.view;
+    if (!document.getElementById(target).hidden) return;
+    releaseAll();
+    for (const panel of views) panel.hidden = panel.id !== target;
+    for (const tab of viewButtons) tab.setAttribute('aria-pressed', tab === button);
+    if (setupActive()) updateSettings();
+  });
+}
 
 const updateSite = 'https://shelbeeely.github.io/UARTSwitchCon/';
 const updateStatus = document.querySelector('#update-status');
@@ -636,6 +891,6 @@ installUpdate.addEventListener('click', async () => {
 document.querySelector('#release').addEventListener('click', releaseAll);
 window.addEventListener('blur', releaseAll);
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
-setInterval(() => { if (held.size) send(); }, 100);
+setInterval(() => { if (held.size || activeSticks.size || gamepadEnabled) send(); }, 100);
 </script>
 </html>

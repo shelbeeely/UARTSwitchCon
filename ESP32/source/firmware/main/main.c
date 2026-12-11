@@ -216,7 +216,7 @@ static void pairing_button_task(void *arg) {
 }
 
 void phone_start(void);
-bool phone_read(uint8_t input[3]);
+bool phone_read(uint8_t input[7]);
 #endif
 
 static void uart_task() {
@@ -230,7 +230,7 @@ static void uart_task() {
   while (1) {
     int len = uart_read_bytes(UART_NUM, uart_data, BUF_SIZE, portTICK_RATE_MS);
 #ifdef UARTSWITCHCON_PHONE
-    uint8_t input[3] = {0, 0, A_DPAD_CENTER};
+    uint8_t input[7] = {0, 0, A_DPAD_CENTER, 128, 128, 128, 128};
     bool received = phone_read(input);
     bool expired = phone_active &&
         (xTaskGetTickCount() - last_input >= pdMS_TO_TICKS(350));
@@ -242,7 +242,6 @@ static void uart_task() {
       // Pro Controller web inputs use the exact button mapping.
       uart_state = CONTROLLER_TYPE == PRO_CON ? CHOCO_SYNCED : SYNCED;
       memcpy(uart_data, input, sizeof(input));
-      memset(uart_data + 3, 128, 4);
       uart_data[7] = 0;
       uint8_t crc = 0;
       for (int i = 0; i < 8; i++) crc = crc8_ccitt_update(crc, uart_data[i]);

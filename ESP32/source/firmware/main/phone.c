@@ -70,13 +70,13 @@ static esp_err_t show_controller(httpd_req_t *req) {
 
 static esp_err_t receive_input(httpd_req_t *req) {
   char type[32];
-  uint8_t input[3];
-  if (!local_request(req) || req->content_len != sizeof(input) ||
+  uint8_t input[7] = {0, 0, 8, 128, 128, 128, 128};
+  if (!local_request(req) || (req->content_len != 3 && req->content_len != sizeof(input)) ||
       httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) != ESP_OK ||
       strcmp(type, "application/octet-stream") != 0) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid input");
   }
-  if (!read_body(req, input, sizeof(input))) return ESP_FAIL;
+  if (!read_body(req, input, req->content_len)) return ESP_FAIL;
   if (input[2] > 8) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid direction");
   }
@@ -84,7 +84,7 @@ static esp_err_t receive_input(httpd_req_t *req) {
   return httpd_resp_send(req, "", 0);
 }
 
-bool phone_read(uint8_t input[3]) {
+bool phone_read(uint8_t input[7]) {
   return input_queue && xQueueReceive(input_queue, input, 0) == pdTRUE;
 }
 
@@ -218,7 +218,7 @@ static esp_err_t install_update(httpd_req_t *req) {
 }
 
 void phone_start(void) {
-  input_queue = xQueueCreate(1, 3);
+  input_queue = xQueueCreate(1, 7);
   reconnect_timer = xTimerCreate("join-wifi", pdMS_TO_TICKS(4000), pdFALSE, NULL, reconnect);
   if (!input_queue || !reconnect_timer) return;
   tcpip_adapter_init();

@@ -111,7 +111,7 @@ public. The firmware releases held inputs after about 350 ms without updates.
 
 ### Import game button cheats
 
-In the phone controller, open **Game cheats and macros**, then paste a list
+In the phone controller, open **Cheats** and choose **Import custom sequences**, then paste a list
 or upload a plain-text file. Use one sequence per line. Prefix a sequence
 with a descriptive name and a colon to identify it later.
 
@@ -136,7 +136,7 @@ The PiShock cheat build pairs as a **Pro Controller** so D-pad and all four
 shoulder buttons retain their individual inputs. After installing the build,
 open **Controllers → Change Grip/Order**, pair the Pro Controller, and use
 **L + R** if the console prompts for it. In the controller page, open
-**Game cheats and macros**, choose a cheat under **Built in · GTA Vice City**,
+**Cheats**, choose a cheat under **Built in · GTA Vice City**,
 and tap **Play sequence** during gameplay. No import or internet connection
 is needed. The built-in list and your browser's imported sequences coexist.
 
@@ -216,3 +216,17 @@ Try **Fast** during live gameplay if an otherwise correct code does not
 activate. Explicit `@milliseconds` timings, waits, and inter-code pauses are
 preserved. Use the Switch's controller button test to check D-pad directions
 and individual shoulder buttons if an entire game list fails.
+
+
+### Touch and physical gamepad controls
+
+The **Controller** tab has two draggable analog sticks, separate L3/R3 push
+buttons, the D-pad, ABXY, shoulders, plus/minus, Home, and Capture. **Cheats**
+holds the GTA catalog and importer. **Setup** holds pairing, network settings,
+and firmware updates.
+
+Pair a physical controller with the phone, then open **Physical gamepad →
+Enable gamepad** in the Controller tab. The page forwards standard-mapped
+controllers exposed by the browser's Gamepad API. The UI reports when the
+browser does not expose a standard mapping. The ESP32 also accepts the
+original three-byte web input packets from existing clients.
