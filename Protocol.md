@@ -64,20 +64,22 @@ Inputs are sent exactly as sent.
 
 | Byte | 0           | 1           | 2        | 3  | 4  | 5  | 6  | 7                     | 8    |
 |------|-------------|-------------|----------|----|----|----|----|-----------------------|------|
-| Data | MSB Buttons | LSB Buttons | HAT/DPad | LX | LY | RX | RY | Vendor Spec (unused?) | CRC8 |
+| Data | High button byte | Low button byte | HAT/DPad | LX | LY | RX | RY | Vendor Spec (unused?) | CRC8 |
 
 
 Byte 0:
+
+| Bit    | 0     | 1    | 2     | 3     | 4    | 5       | 6  | 7  |
+|--------|-------|------|-------|-------|------|---------|----|----|
+| Button | Minus | Plus | L Clk | R Clk | Home | Capture | SL | SR |
+
+Byte 1:
 
 | Bit    | 0 | 1 | 2 | 3 | 4 | 5 | 6  | 7  |
 |--------|---|---|---|---|---|---|----|----|
 | Button | Y | B | A | X | L | R | ZL | ZR |
 
-Byte 1:
-
-| Bit    | 0     | 1    | 2     | 3     | 4    | 5       | 6  | 7  |
-|--------|-------|------|-------|-------|------|---------|----|----|
-| Button | Minus | Plus | L Clk | R Clk | Home | Capture | SL | SR |
+The ESP32 and AVR firmware both read A from byte 1, bit 2 and Home from byte 0, bit 4. Controller mode determines how those inputs are mapped to the console.
 
 Byte 2:
 
