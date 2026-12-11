@@ -84,3 +84,14 @@ connection handles both flashing and controller input.
 
 For another board with a dedicated status LED, set `UARTSWITCHCON_LED_GPIO` as a
 compiler definition to the GPIO wired to that LED.
+
+On the photographed PiShock PCB, **SW2 (IO0)** is the boot button and
+**SW1 (EN)** is reset. If automatic flashing fails, hold SW2, press and release
+SW1, then release SW2. Start the flash again. After flashing, press SW1
+with SW2 released to boot normally. The USB-C port uses a CH340G USB-to-UART
+bridge.
+
+Two LED packages are visible at D1 and D6. OpenShock's board definition
+confirms one firmware-controlled LED on GPIO2. The mapping between the
+physical packages and their electrical connections needs confirmation
+before adding another LED output.
