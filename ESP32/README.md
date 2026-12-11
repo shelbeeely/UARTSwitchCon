@@ -108,3 +108,20 @@ Switch. On your phone, join the WPA2 network `UARTSwitchCon` with password
 `http://192.168.4.1/`. The network accepts one station and the page runs
 entirely on the board. Use it in a trusted area since the default password is
 public. The firmware releases held inputs after about 350 ms without updates.
+
+### Join home Wi-Fi and pair from the controller page
+
+1. Join the UARTSwitchCon hotspot and open `http://192.168.4.1/`.
+2. Open **Wi-Fi and Switch pairing**, enter your 2.4 GHz network credentials,
+   and tap **Save and join**. The device saves the network and reconnects on boot.
+3. When a home-network address appears, join that network from your phone and
+   open the displayed `.local` hostname or numeric IP. The numeric address
+   also works on networks or clients without mDNS.
+4. On the Switch, open **Controllers → Change Grip/Order**. On the controller
+   page, tap **Pair Switch**, then use **SL + SR** if prompted. Pair Switch
+   disconnects an existing controller session to let the device advertise again.
+
+The hotspot stays enabled for recovery, including after invalid credentials.
+Use **Forget Wi-Fi** from the hotspot to remove saved credentials. The device
+accepts input and settings from browsers on its local network, so use a network
+whose clients you trust.

@@ -1,16 +1,59 @@
 #ifdef UARTSWITCHCON_PHONE
+#include <stdio.h>
 #include <string.h>
 #include "esp_event_loop.h"
 #include "esp_http_server.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/timers.h"
+#include "mdns.h"
 #include "tcpip_adapter.h"
 
 extern const char controller_html[] asm("_binary_controller_html_start");
 static QueueHandle_t input_queue;
+static TimerHandle_t reconnect_timer;
+static char hostname[24] = "uartswitchcon";
+
+bool phone_switch_connected(void);
+esp_err_t phone_pair_switch(void);
+
+static bool read_body(httpd_req_t *req, void *body, size_t size) {
+  size_t received = 0;
+  while (received < size) {
+    int count = httpd_req_recv(req, (char *)body + received, size - received);
+    if (count <= 0) return false;
+    received += count;
+  }
+  return true;
+}
+
+static bool local_request(httpd_req_t *req) {
+  char host[48];
+  if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) {
+    return false;
+  }
+  char name[32];
+  snprintf(name, sizeof(name), "%s.local", hostname);
+  if (!strcmp(host, name) || !strcmp(host, "192.168.4.1")) return true;
+  tcpip_adapter_ip_info_t address;
+  if (tcpip_adapter_get_ip_info(TCPIP_ADAPTER_IF_STA, &address) != ESP_OK ||
+      !address.ip.addr) return false;
+  char ip[16];
+  snprintf(ip, sizeof(ip), IPSTR, IP2STR(&address.ip));
+  return !strcmp(host, ip);
+}
+
+static bool management_request(httpd_req_t *req) {
+  char marker[2];
+  return local_request(req) &&
+      httpd_req_get_hdr_value_str(req, "X-UARTSwitchCon", marker, sizeof(marker)) == ESP_OK &&
+      !strcmp(marker, "1");
+}
+
 
 static esp_err_t show_controller(httpd_req_t *req) {
+  if (!local_request(req)) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid host");
   httpd_resp_set_type(req, "text/html");
   return httpd_resp_send(req, controller_html, HTTPD_RESP_USE_STRLEN);
 }
@@ -18,17 +61,12 @@ static esp_err_t show_controller(httpd_req_t *req) {
 static esp_err_t receive_input(httpd_req_t *req) {
   char type[32];
   uint8_t input[3];
-  if (req->content_len != sizeof(input) ||
+  if (!local_request(req) || req->content_len != sizeof(input) ||
       httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) != ESP_OK ||
       strcmp(type, "application/octet-stream") != 0) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid input");
   }
-  size_t received = 0;
-  while (received < sizeof(input)) {
-    int count = httpd_req_recv(req, (char *)input + received, sizeof(input) - received);
-    if (count <= 0) return ESP_FAIL;
-    received += count;
-  }
+  if (!read_body(req, input, sizeof(input))) return ESP_FAIL;
   if (input[2] > 8) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid direction");
   }
@@ -40,19 +78,94 @@ bool phone_read(uint8_t input[3]) {
   return input_queue && xQueueReceive(input_queue, input, 0) == pdTRUE;
 }
 
+static void reconnect(TimerHandle_t timer) {
+  wifi_config_t config;
+  if (esp_wifi_get_config(ESP_IF_WIFI_STA, &config) == ESP_OK &&
+      config.sta.ssid[0]) {
+    esp_wifi_connect();
+  }
+}
+
 static esp_err_t wifi_event(void *context, system_event_t *event) {
+  if (event->event_id == SYSTEM_EVENT_STA_START ||
+      event->event_id == SYSTEM_EVENT_STA_DISCONNECTED) {
+    xTimerReset(reconnect_timer, 0);
+  }
   return ESP_OK;
+}
+
+static esp_err_t network_status(httpd_req_t *req) {
+  if (!local_request(req)) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid host");
+  tcpip_adapter_ip_info_t address;
+  wifi_ap_record_t ap;
+  bool online = esp_wifi_sta_get_ap_info(&ap) == ESP_OK &&
+      tcpip_adapter_get_ip_info(TCPIP_ADAPTER_IF_STA, &address) == ESP_OK &&
+      address.ip.addr;
+  char ip[16] = "";
+  if (online) snprintf(ip, sizeof(ip), IPSTR, IP2STR(&address.ip));
+  wifi_config_t config;
+  bool saved = esp_wifi_get_config(ESP_IF_WIFI_STA, &config) == ESP_OK &&
+      config.sta.ssid[0];
+  char response[128];
+  snprintf(response, sizeof(response),
+           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"paired\":%s}",
+           ip, hostname, saved ? "true" : "false",
+           phone_switch_connected() ? "true" : "false");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t save_network(httpd_req_t *req) {
+  // Two length bytes followed by UTF-8 SSID and password bytes.
+  uint8_t body[97];
+  size_t size = req->content_len;
+  if (!management_request(req) || size < 2 || size > sizeof(body)) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Wi-Fi settings");
+  }
+  if (!read_body(req, body, size)) return ESP_FAIL;
+  size_t ssid_len = body[0];
+  size_t password_len = body[1];
+  if (ssid_len > 32 || password_len > 63 ||
+      (password_len && (password_len < 8 || !ssid_len)) ||
+      size != 2 + ssid_len + password_len ||
+      memchr(body + 2, 0, size - 2)) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid SSID or password");
+  }
+  wifi_config_t config = {0};
+  memcpy(config.sta.ssid, body + 2, ssid_len);
+  memcpy(config.sta.password, body + 2 + ssid_len, password_len);
+  config.sta.threshold.rssi = -127;
+  if (password_len) config.sta.threshold.authmode = WIFI_AUTH_WPA_PSK;
+  if (esp_wifi_set_config(ESP_IF_WIFI_STA, &config) != ESP_OK) {
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not save Wi-Fi settings");
+  }
+  esp_err_t result = httpd_resp_send(req, "", 0);
+  esp_wifi_disconnect();
+  xTimerReset(reconnect_timer, 0);
+  return result;
+}
+
+static esp_err_t pair_switch(httpd_req_t *req) {
+  if (!management_request(req) || req->content_len != 0) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid pairing request");
+  }
+  if (phone_pair_switch() != ESP_OK) {
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not start pairing");
+  }
+  return httpd_resp_send(req, "", 0);
 }
 
 void phone_start(void) {
   input_queue = xQueueCreate(1, 3);
-  if (!input_queue) return;
+  reconnect_timer = xTimerCreate("join-wifi", pdMS_TO_TICKS(4000), pdFALSE, NULL, reconnect);
+  if (!input_queue || !reconnect_timer) return;
   tcpip_adapter_init();
   ESP_ERROR_CHECK(esp_event_loop_init(wifi_event, NULL));
   wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
   ESP_ERROR_CHECK(esp_wifi_init(&init));
-  ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
-  ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
+  ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_FLASH));
+  ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
   wifi_config_t config = {
     .ap = {
       .ssid = "UARTSwitchCon",
@@ -63,7 +176,16 @@ void phone_start(void) {
     },
   };
   ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_AP, &config));
+  uint8_t mac[6];
+  if (esp_wifi_get_mac(ESP_IF_WIFI_STA, mac) == ESP_OK) {
+    snprintf(hostname, sizeof(hostname), "uartswitchcon-%02x%02x%02x", mac[3], mac[4], mac[5]);
+  }
   ESP_ERROR_CHECK(esp_wifi_start());
+  tcpip_adapter_set_hostname(TCPIP_ADAPTER_IF_STA, hostname);
+  if (mdns_init() == ESP_OK) {
+    mdns_hostname_set(hostname);
+    mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
+  }
 
   httpd_handle_t server = NULL;
   httpd_config_t http = HTTPD_DEFAULT_CONFIG();
@@ -74,5 +196,11 @@ void phone_start(void) {
   const httpd_uri_t input = {.uri = "/input", .method = HTTP_POST, .handler = receive_input};
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &page));
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &input));
+  const httpd_uri_t status = {.uri = "/status", .method = HTTP_GET, .handler = network_status};
+  const httpd_uri_t wifi = {.uri = "/wifi", .method = HTTP_POST, .handler = save_network};
+  const httpd_uri_t pair = {.uri = "/pair", .method = HTTP_POST, .handler = pair_switch};
+  ESP_ERROR_CHECK(httpd_register_uri_handler(server, &status));
+  ESP_ERROR_CHECK(httpd_register_uri_handler(server, &wifi));
+  ESP_ERROR_CHECK(httpd_register_uri_handler(server, &pair));
 }
 #endif

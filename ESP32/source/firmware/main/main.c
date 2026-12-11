@@ -171,6 +171,18 @@ void send_byte(uint8_t data) {
 
 #ifdef UARTSWITCHCON_PHONE
 static bool phone_reports_enabled;
+bool phone_switch_connected(void) {
+  xSemaphoreTake(xSemaphore, portMAX_DELAY);
+  bool active = connected;
+  xSemaphoreGive(xSemaphore);
+  return active;
+}
+
+esp_err_t phone_pair_switch(void) {
+  if (phone_switch_connected()) return esp_hid_device_disconnect();
+  return esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
+}
+
 void phone_start(void);
 bool phone_read(uint8_t input[3]);
 #endif
