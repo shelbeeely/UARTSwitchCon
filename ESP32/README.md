@@ -64,3 +64,14 @@ indicates firmware activity and may arrive independently of a specific packet.
 
 The workflow uses the legacy patched SDK as a build baseline. Record your
 console model and system version when reporting pairing or reconnect results.
+
+## PiShock 2023
+
+The [PiShock 2023 board](https://wiki.openshock.org/hardware/boards/pishock/2023-pishock)
+uses GPIO12 for its onboard 433 MHz transmitter. The default build disables
+status LED output and leaves this pin unconfigured by UARTSwitchCon. Keep
+receivers powered off while testing the repurposed board. Flashing replaces
+the installed application firmware.
+
+For a board with a dedicated status LED, set `UARTSWITCHCON_LED_GPIO` as a
+compiler definition to the GPIO wired to that LED.
