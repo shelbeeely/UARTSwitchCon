@@ -143,3 +143,12 @@ is needed. The built-in list and your browser's imported sequences coexist.
 The included list preserves the supplied Switch sequences. Missing separators
 in Full Health, Full Body Armor, and Quick Clock are interpreted as individual
 presses. The supplied Hotring Racer 1 and 2 entries use identical inputs.
+
+San Andreas also includes 67 presets from the supplied Switch list. Entries
+marked confirmed nonworking were omitted. Spawn Hunter treats the missing
+separator between R and ZR as two presses.
+
+Both games have curated groups alongside the individual cheats. Select a group
+to preview its order, then play it during gameplay. An 800 ms neutral pause
+separates each code. The group sends controller inputs and cannot confirm
+whether the game accepted each code.

@@ -53,6 +53,7 @@ a plus sign for chords, and @ for milliseconds.</p>
 <div class="row"><button id="import-cheats">Import</button></div>
 <label for="cheats">Cheat sequence</label>
 <select id="cheats"></select>
+<p id="cheat-group-members"></p>
 <div class="row">
   <button id="play-cheat" disabled>Play sequence</button>
   <button id="remove-cheat" disabled>Remove</button>
@@ -142,12 +143,13 @@ cheatTokens.set('MINUS', cheatTokens.get('−'));
 const storageKey = 'uartswitchcon.cheats.v1';
 let cheats = [];
 let builtInCheats = [];
+let cheatGroups = [];
 let cheatRun;
 
-function parseCheats(text) {
+function parseCheats(text, limit = 50) {
   if (text.length > 24000) throw new Error('Use a text file smaller than 24 KB.');
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  if (!lines.length || lines.length > 50) throw new Error('Import 1 to 50 sequences.');
+  if (!lines.length || lines.length > limit) throw new Error(`Use 1 to ${limit} sequences.`);
   return lines.map((line, index) => {
     const separator = line.indexOf(':');
     const name = separator < 0 ? `Sequence ${index + 1}` : line.slice(0, separator).trim();
@@ -178,21 +180,34 @@ function parseCheats(text) {
 
 function renderCheats() {
   const selected = cheatList.value;
-  const builtIn = document.createElement('optgroup');
-  builtIn.label = 'Built in · GTA Vice City';
-  builtIn.append(...builtInCheats.map((cheat, index) => new Option(
-    cheat.name.replace('Vice City / ', ''), `preset:${index}`
-  )));
+  const sections = ['Vice City', 'San Andreas'].flatMap(game => {
+    const presets = document.createElement('optgroup');
+    presets.label = game + ' · Individual cheats';
+    builtInCheats.forEach((cheat, index) => {
+      if (cheat.name.startsWith(game + ' / ')) {
+        presets.append(new Option(cheat.name.slice(game.length + 3), `preset:${index}`));
+      }
+    });
+    const groups = document.createElement('optgroup');
+    groups.label = game + ' · Groups';
+    cheatGroups.forEach((cheat, index) => {
+      if (cheat.game === game) groups.append(new Option(cheat.name, `group:${index}`));
+    });
+    return [groups, presets];
+  });
   const saved = document.createElement('optgroup');
   saved.label = 'Imported';
   saved.append(...cheats.map((cheat, index) => new Option(cheat.name, `saved:${index}`)));
-  cheatList.replaceChildren(...[builtIn, saved].filter(group => group.children.length));
+  cheatList.replaceChildren(...[...sections, saved].filter(group => group.children.length));
   if ([...cheatList.options].some(option => option.value === selected)) cheatList.value = selected;
   updateCheatButtons();
 }
 function updateCheatButtons() {
   playCheat.disabled = !cheatList.value;
   removeCheat.disabled = !cheatList.value.startsWith('saved:');
+  const [kind, row] = cheatList.value.split(':');
+  document.querySelector('#cheat-group-members').textContent =
+    kind === 'group' ? cheatGroups[Number(row)].members.join(' → ') : '';
 }
 cheatList.addEventListener('change', updateCheatButtons);
 
@@ -226,17 +241,47 @@ try {
   cheatStatus.textContent = 'Saved sequences could not be loaded.';
 }
 renderCheats();
-fetch('/vice-city.txt')
-  .then(response => {
-    if (!response.ok) throw new Error('Built-in cheats unavailable.');
-    return response.text();
-  })
-  .then(text => {
-    builtInCheats = parseCheats(text);
-    renderCheats();
+const groupDefinitions = [
+  ['Vice City', 'Restock and lose the cops', ['Full Health (Instant)', 'Full Body Armor', 'Weapon Set 2', 'Lower Wanted Level']],
+  ['Vice City', 'Tank escape', ['Full Body Armor', 'Lower Wanted Level', 'Rhino (Tank)']],
+  ['Vice City', 'Sunny street race', ['Sunny Weather', 'All Traffic Lights Green', 'Better Handling', 'Sabre Turbo']],
+  ['Vice City', 'Flying car getaway', ['Lower Wanted Level', 'Flying Cars', 'Sabre Turbo']],
+  ['San Andreas', 'Restock and lose the cops', ['Health, Armor, and Money ($250,000)', 'Weapons 2', 'Infinite Ammo', 'Wanted Level Down']],
+  ['San Andreas', 'Jetpack getaway', ['Health, Armor, and Money ($250,000)', 'Wanted Level Down', 'Spawn Jetpack']],
+  ['San Andreas', 'Hydra and parachute', ['Sunny Weather', 'Spawn Parachute', 'Spawn Hydra']],
+  ['San Andreas', 'Sunny street race', ['Sunny Weather', 'Traffic Lights Stay Green', 'Perfect Vehicle Handling', 'All Cars Have Nitrous', 'Spawn Hotring Racer #2']],
+  ['San Andreas', 'Tank escape', ['Health, Armor, and Money ($250,000)', 'Wanted Level Down', 'Spawn Rhino Tank']],
+];
+
+function makeGroups(presets) {
+  const byName = new Map(presets.map(cheat => [cheat.name, cheat]));
+  return groupDefinitions.map(([game, name, members]) => {
+    const steps = [];
+    for (const member of members) {
+      const cheat = byName.get(`${game} / ${member}`);
+      if (!cheat) throw new Error(`Missing cheat: ${game} / ${member}`);
+      if (steps.length) steps.push({keys: [], ms: 800});
+      steps.push(...cheat.steps);
+    }
+    return {game, name, members, steps};
+  });
+}
+
+async function loadBuiltIn(path) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error('Built-in cheats unavailable.');
+  return parseCheats(await response.text(), 100);
+}
+Promise.all([loadBuiltIn('/vice-city.txt'), loadBuiltIn('/san-andreas.txt')])
+  .then(packs => {
+    builtInCheats = packs.flat();
+    try {
+      cheatGroups = makeGroups(builtInCheats);
+    } finally {
+      renderCheats();
+    }
   })
   .catch(error => { cheatStatus.textContent = error.message; });
-
 
 document.querySelector('#import-cheats').addEventListener('click', async () => {
   try {
@@ -271,7 +316,8 @@ playCheat.addEventListener('click', async () => {
     return;
   }
   const [group, row] = cheatList.value.split(':');
-  const cheat = (group === 'preset' ? builtInCheats : cheats)[Number(row)];
+  const options = {preset: builtInCheats, group: cheatGroups, saved: cheats};
+  const cheat = options[group]?.[Number(row)];
   if (!cheat) return;
   held.clear();
   const run = new AbortController();
