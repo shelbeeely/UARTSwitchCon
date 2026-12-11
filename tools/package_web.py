@@ -28,7 +28,7 @@ def package(root, destination, revision):
     application = build / "OpenSwitchPad.bin"
     with application.open("rb") as image:
         image.seek(48)  # App descriptor version field.
-        version = image.read(32).split(b"\\x00", 1)[0]
+        version = image.read(32).partition(bytes(1))[0]
     if version != ("pishock-ota-" + revision[:12]).encode():
         raise ValueError("Firmware version does not match the installer manifest")
     if application.stat().st_size > min(slot_size, backup_size):
