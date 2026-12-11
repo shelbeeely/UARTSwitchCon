@@ -1,0 +1,43 @@
+name: ESP32 firmware
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: ubuntu:20.04
+    env:
+      IDF_PATH: /opt/esp-idf
+      IDF_REVISION: c7ca88081e860bde081bfa920fa0a04c56fb9793
+    steps:
+      - name: Install build prerequisites
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git make gcc g++ flex bison gperf libncurses5 python2 xz-utils
+      - uses: actions/checkout@v4
+      - name: Install patched ESP-IDF and toolchain
+        run: |
+          git init "$IDF_PATH"
+          git -C "$IDF_PATH" fetch --depth 1 https://github.com/nullstalgia/esp-idf "$IDF_REVISION"
+          git -C "$IDF_PATH" checkout --detach FETCH_HEAD
+          git -C "$IDF_PATH" submodule update --init --recursive
+          curl -fsSL https://dl.espressif.com/dl/xtensa-esp32-elf-linux64-1.22.0-80-g6c4433a-5.2.0.tar.gz | tar -xz -C /opt
+          echo /opt/xtensa-esp32-elf/bin >> "$GITHUB_PATH"
+          ln -s /usr/bin/python2 /usr/local/bin/python
+          curl -fsSL https://bootstrap.pypa.io/pip/2.7/get-pip.py -o /tmp/get-pip.py
+          python /tmp/get-pip.py
+          python -m pip install pyserial==3.5 future==0.18.3 cryptography==3.3.2 pyparsing==2.3.1 pyelftools==0.27
+      - name: Build firmware
+        working-directory: ESP32/source/firmware
+        run: make -j2 all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esp32-wroom-32d
+          if-no-files-found: error
+          path: |
+            ESP32/source/firmware/build/OpenSwitchPad.bin
+            ESP32/source/firmware/build/bootloader/bootloader.bin
+            ESP32/source/firmware/build/partitions*.bin
