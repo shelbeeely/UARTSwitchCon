@@ -81,11 +81,12 @@ jobs:
           from pathlib import Path
           path = Path("src/esploader.ts")
           source = path.read_text()
-          start = source.index("  private async identifyChip(): Promise<ROM> {")
-          end = source.index("\n  }", start)
-          path.write_text(source[:start] +
-                          "  private async identifyChip(): Promise<ROM> {\n"
-                          "    return this.chipFromMagicValue();" + source[end:])
+          original = "    await this.connect(mode, attempts, true);"
+          if source.count(original) != 1:
+              raise RuntimeError("ESP32 detection hook changed upstream")
+          path.write_text(source.replace(original,
+              "    await this.connect(mode, attempts, false);\n"
+              "    this.applyDetectedChip(await this.chipFromMagicValue());"))
           PYBUILD
           npm ci
           cp bundle.js ../pages/esptool.js
