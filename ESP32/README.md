@@ -125,3 +125,10 @@ The hotspot stays enabled for recovery, including after invalid credentials.
 Use **Forget Wi-Fi** from the hotspot to remove saved credentials. The device
 accepts input and settings from browsers on its local network, so use a network
 whose clients you trust.
+
+
+With the PiShock already running, hold SW2 (IO0) for two seconds to request
+the same Switch pairing action as the web button. Open **Change Grip/Order**
+on the Switch first. Holding SW2 while resetting with SW1 still enters the
+ESP32 download bootloader. A release after startup is required before a long
+press can trigger pairing.
