@@ -95,3 +95,16 @@ Two LED packages are visible at D1 and D6. OpenShock's board definition
 confirms one firmware-controlled LED on GPIO2. The mapping between the
 physical packages and their electrical connections needs confirmation
 before adding another LED output.
+
+## Phone-only PiShock setup
+
+Set the repository's Pages source to GitHub Actions. A successful build on
+`master` publishes the installer with binaries and offsets from that build.
+The installer uses Chrome's WebUSB connection to the CH340G on Android.
+
+After flashing, reset with SW1. Open Controllers → Change Grip/Order on the
+Switch. On your phone, join the WPA2 network `UARTSwitchCon` with password
+`SwitchCon2023`, choose to stay connected if prompted, and open
+`http://192.168.4.1/`. The network accepts one station and the page runs
+entirely on the board. Use it in a trusted area since the default password is
+public. The firmware releases held inputs after about 350 ms without updates.
