@@ -178,3 +178,20 @@ group and tap **Pin** to keep it at the top of its game list.
 If OTA fails, keep the running firmware and read the stage and ESP-IDF error
 shown by the updater. Older builds give a generic failure message. A USB
 recovery installation uses the four OTA migration files listed above.
+
+### Original Steam Controller
+
+This experimental feature uses the 2015 Steam Controller with Valve's BLE
+firmware. Turn it off, then hold **Y** and press **Steam** to enter BLE pairing.
+Open **Setup → Steam Controller (2015) → Pair Steam Controller**. After
+pairing the Switch separately, the PiShock bridges controls directly.
+
+The stick maps to the left stick. The right trackpad maps to the right stick
+and its click to R3. Face buttons keep their physical labels. **Test left
+haptic** and **Test right haptic** send distinct pulses. **Relay Switch rumble**
+translates active Switch rumble packets into short Valve trackpad pulses.
+This approximation preserves which side is active.
+
+Protocol references: [SDL's 2015 BLE input decoder](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_steam.c),
+[Valve BLE GATT notes](https://gist.github.com/tiehichi/aa714f976fab5f608996dc2a27ba94b3),
+and [Linux Steam haptic command format](https://github.com/torvalds/linux/blob/master/drivers/hid/hid-steam.c).
