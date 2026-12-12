@@ -1,0 +1,87 @@
+# UARTSwitchCon local API v1
+
+Use the PiShock hotspot address `http://192.168.4.1`, the LAN IP displayed
+under **Setup**, or the device's advertised `.local` hostname. Apps can
+discover the device using the mDNS service `_uartswitchcon._tcp.local.` and
+request `GET /api/v1` to discover the paths below. It returns
+`api_version: 1`, `device: "pishock-2023"`, `controller: "switch-pro"`,
+and the endpoints. Use the advertised hostname or actual IP as the HTTP Host.
+
+The API listens on local HTTP and has no user authentication. Use it on a
+trusted network. The management header is a request marker, not a password.
+Write requests use raw binary bodies or an empty body where specified. Use
+Content-Length for uploads. Responses are HTTP 200 on success or an HTTP error
+with a message. A successful input request means that the PiShock accepted
+the frame. The Switch and individual games provide their own feedback.
+
+| Method and path | Behavior |
+| --- | --- |
+| `GET /api/v1` | API version and endpoint discovery |
+| `GET /status` | JSON with LAN `ip`, mDNS `host`, saved-network flag `saved`, firmware `version`, live Switch connection `paired`, and sequence playback flag `sequence` |
+| `POST /input` | Replace controller input with a state frame. Cancels any running sequence |
+| `POST /sequence` | Schedule timed frames on the PiShock |
+| `POST /pair` | Enter pairing, or disconnect the current Switch so it can pair again. Empty body |
+| `POST /wifi` | Save or forget a Wi-Fi network. The prior LAN connection may drop |
+| `POST /update` | Write an OTA-capable PiShock app image, verify it, and reboot into it |
+
+## Input frame
+
+Send `Content-Type: application/octet-stream`. The preferred frame contains
+seven unsigned bytes. A three-byte frame also works and centers both sticks.
+
+| Byte | Meaning |
+| --- | --- |
+| 0 | Shared button mask. Bits 0–5 are Minus, Plus, L3, R3, Home, Capture |
+| 1 | Face and shoulder mask. Bits 0–7 are Y, B, A, X, L, R, ZL, ZR |
+| 2 | D-pad. 0 Up, 1 Up-right, 2 Right, 3 Down-right, 4 Down, 5 Down-left, 6 Left, 7 Up-left, 8 neutral |
+| 3–6 | LX, LY, RX, RY. 0 is left/up, 128 is center, 255 is right/down |
+
+The neutral frame is `00 00 08 80 80 80 80` in hexadecimal. Refresh held
+inputs about every 100 ms and send neutral on release. The firmware clears
+input after about 350 ms without a refresh.
+
+## Management requests
+
+Send `X-UARTSwitchCon: 1` with `/sequence`, `/pair`, `/wifi`, and `/update`.
+
+- **Sequence:** Concatenate five-byte phases. Each phase contains the first
+  three bytes of an input frame and a little-endian unsigned 16-bit duration in
+  milliseconds. Sticks are centered. A phase lasts 35–5000 ms. The whole
+  request is limited to 5120 bytes and 120 seconds. Begin with a brief neutral
+  phase to give the Switch report loop time to start. Poll `/status` for
+  playback state or send a neutral `/input` frame to stop.
+- **Wi-Fi:** SSID byte length, password byte length, then their UTF-8 bytes.
+  The SSID is at most 32 bytes. A password is empty for an open network or
+  8–63 bytes. Send `00 00` to forget the saved network.
+- **Firmware:** Send the OTA-enabled PiShock `OpenSwitchPad.bin` bytes. Use
+  the app image from the same build as its manifest. A successful response
+  precedes a reboot. Check `/status` after reconnect to confirm the installed version.
+
+## Example
+
+With a Switch already connected, the following sends a timed A press and
+release using only the Python standard library.
+
+```python
+import json
+import struct
+from urllib.request import Request, urlopen
+
+base = "http://192.168.4.1"
+with urlopen(base + "/api/v1", timeout=5) as response:
+    api = json.load(response)
+if api["api_version"] != 1:
+    raise RuntimeError("Unsupported PiShock API version")
+
+sequence = b"".join(
+    struct.pack("<BBBH", 0, buttons, 8, duration)
+    for buttons, duration in [(0, 150), (4, 100), (0, 100)]
+)
+request = Request(
+    base + api["endpoints"]["sequence"],
+    data=sequence,
+    headers={"X-UARTSwitchCon": "1", "Content-Type": "application/octet-stream"},
+)
+with urlopen(request, timeout=5):
+    pass
+```

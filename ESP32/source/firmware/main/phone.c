@@ -194,6 +194,27 @@ static esp_err_t wifi_event(void *context, system_event_t *event) {
   return ESP_OK;
 }
 
+static esp_err_t api_info(httpd_req_t *req) {
+  if (!local_request(req)) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid host");
+  static const char response[] =
+      "{"
+      "\"api_version\":1,"
+      "\"device\":\"pishock-2023\","
+      "\"controller\":\"switch-pro\","
+      "\"endpoints\":{"
+      "\"status\":\"/status\","
+      "\"input\":\"/input\","
+      "\"sequence\":\"/sequence\","
+      "\"pair\":\"/pair\","
+      "\"wifi\":\"/wifi\","
+      "\"firmware\":\"/update\""
+      "}"
+      "}";
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
+}
+
 static esp_err_t network_status(httpd_req_t *req) {
   if (!local_request(req)) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid host");
   tcpip_adapter_ip_info_t address;
@@ -363,18 +384,21 @@ void phone_start(void) {
   if (mdns_init() == ESP_OK) {
     mdns_hostname_set(hostname);
     mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
+    mdns_service_add(NULL, "_uartswitchcon", "_tcp", 80, NULL, 0);
   }
 
   httpd_handle_t server = NULL;
   httpd_config_t http = HTTPD_DEFAULT_CONFIG();
   http.stack_size = 6144;
-  http.max_uri_handlers = 9;
+  http.max_uri_handlers = 10;
   http.recv_wait_timeout = 1;
   http.send_wait_timeout = 1;
   ESP_ERROR_CHECK(httpd_start(&server, &http));
   const httpd_uri_t page = {.uri = "/", .method = HTTP_GET, .handler = show_controller};
   const httpd_uri_t input = {.uri = "/input", .method = HTTP_POST, .handler = receive_input};
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &page));
+  const httpd_uri_t api = {.uri = "/api/v1", .method = HTTP_GET, .handler = api_info};
+  ESP_ERROR_CHECK(httpd_register_uri_handler(server, &api));
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &input));
   const httpd_uri_t macro = {.uri = "/sequence", .method = HTTP_POST, .handler = start_sequence};
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &macro));

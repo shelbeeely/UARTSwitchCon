@@ -6,6 +6,7 @@ by the phone's browser, and timed cheat sequences.
 
 - [Install PiShock firmware](https://shelbeeely.github.io/UARTSwitchCon/)
 - [PiShock setup, pairing, recovery, and OTA updates](ESP32/README.md)
+- [Local network API](API.md)
 - [USB serial controller protocol](Protocol.md)
 - [GTA cheat catalog](cheats/catalog.json)
 
