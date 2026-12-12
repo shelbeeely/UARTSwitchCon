@@ -231,3 +231,18 @@ active game and scheme.
 
 The Cheats tab shows built-in and imported sequences for the selected game.
 Existing unassigned imports remain in General / Imported.
+
+In **Steam Controller**, use **Find a button** or **Detect combination** to
+identify held physical inputs. Preview a macro to see each Switch button
+state and its duration. **Steam + Back** cancels a running sequence.
+
+The board status LED blinks slowly while scanning and quickly during the
+handshake. It stays steady while Steam or Switch is connected outside a scan.
+The pairing panel retains the last failure until the Steam link succeeds.
+
+Save right-trackpad sensitivity, dead zone and inversion per game profile.
+Enable a profile-cycle chord and select at least two profiles to cycle
+without the browser. Short left/right haptics indicate General/Vice City.
+Long left/right haptics indicate San Andreas Classic/Modern. The tab can
+export, restore, or copy an active profile's button mapping, trackpad tuning
+and four macro slots.

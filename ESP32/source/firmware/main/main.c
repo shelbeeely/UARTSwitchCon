@@ -926,19 +926,19 @@ void application_cb(esp_bd_addr_t bd_addr, esp_hidd_application_state_t state) {
   }
 }
 #ifdef LED_GPIO
-// LED blink
-void startBlink() {
+static void startBlink(void *unused) {
+  (void)unused;
+  unsigned tick = 0;
   while (1) {
-    gpio_set_level(LED_GPIO, 0);
-    vTaskDelay(150);
-    gpio_set_level(LED_GPIO, 1);
-    vTaskDelay(150);
-    gpio_set_level(LED_GPIO, 0);
-    vTaskDelay(150);
-    gpio_set_level(LED_GPIO, 1);
-    vTaskDelay(1000);
+    const char *steam = steam_status();
+    bool on = connected || !strcmp(steam, "ready");
+    if (!strcmp(steam, "scanning") || !strcmp(steam, "reconnecting")) on = tick % 10 < 3;
+    else if (!strcmp(steam, "connecting") || !strcmp(steam, "configuring")) on = tick % 2 == 0;
+    else if (!on) on = tick % 16 == 0 || tick % 16 == 3;
+    gpio_set_level(LED_GPIO, on);
+    ++tick;
+    vTaskDelay(pdMS_TO_TICKS(100));
   }
-  vTaskDelete(NULL);
 }
 #endif
 // callback for hidd connection changes
@@ -952,15 +952,6 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
       ESP_LOGI(TAG, "setting bluetooth non connectable");
       esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
 
-#ifdef LED_GPIO
-      // clear blinking LED - solid
-      if (BlinkHandle != NULL) {
-        vTaskDelete(BlinkHandle);
-        BlinkHandle = NULL;
-      }
-      gpio_set_level(LED_GPIO, 1);
-      // start solid
-#endif
       xSemaphoreTake(xSemaphore, portMAX_DELAY);
       connected = true;
       xSemaphoreGive(xSemaphore);
@@ -976,10 +967,6 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
       ESP_LOGI(TAG, "connecting");
       break;
     case ESP_HIDD_CONN_STATE_DISCONNECTED:
-#ifdef LED_GPIO
-      xTaskCreate(startBlink, "blink_task", 1024, NULL, 1, &BlinkHandle);
-#endif
-      // start blink
       ESP_LOGI(TAG, "disconnected from %02x:%02x:%02x:%02x:%02x:%02x",
                bd_addr[0], bd_addr[1], bd_addr[2], bd_addr[3], bd_addr[4],
                bd_addr[5]);

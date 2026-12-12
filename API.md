@@ -100,3 +100,11 @@ Classic, and 3 for San Andreas Modern. `steam_profile` in status is the active
 ID. Commands 10–13 edit the active profile. Profile selection, mappings and
 macro bindings persist across reboot. The General profile uses the original
 mapping and macro storage keys.
+
+Steam command 15 saves three trackpad bytes (gain 25–200%, dead zone 0–35%,
+invert 0–1). Command 16 saves a one-byte enabled-profile bitmask followed by
+a three-byte little-endian physical chord. Command 17 exports the active
+profile as a binary response: version byte 1, 20 map bytes, three trackpad
+bytes, then four records with a two-byte little-endian phase size, a
+three-byte chord, and phase data. Command 18 takes a target profile byte
+followed by the same export data. Restoring or copying activates the target.

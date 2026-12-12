@@ -261,6 +261,7 @@ If the console asks, press and hold L + R below.</p>
          autocomplete="off" spellcheck="false">
 </label>
 <p id="steam-status" role="status">Checking the Steam Controller link…</p>
+<p>Board LED: slow flash while scanning, fast flash after a match, steady when connected.</p>
 <div id="steam-diagnostics" hidden>
   <progress id="steam-progress" max="4" value="0" aria-label="Steam Controller pairing progress"></progress>
   <p id="steam-scan-detail"></p>
@@ -281,6 +282,10 @@ If the console asks, press and hold L + R below.</p>
     <option value="flight">Flight</option>
   </select>
 </label>
+<div class="row">
+  <button type="button" id="capture-map">Find a button</button>
+</div>
+<p id="capture-map-status" role="status"></p>
 <form id="steam-map-form">
   <div class="steam-map" id="steam-map-fields"></div>
   <div class="row">
@@ -298,16 +303,56 @@ If the console asks, press and hold L + R below.</p>
   <p id="steam-macro-current"></p>
   <fieldset>
     <legend>Trigger buttons</legend>
+    <button type="button" id="capture-macro">Detect combination</button>
+    <p id="capture-macro-status" role="status"></p>
     <div class="steam-map" id="steam-macro-buttons"></div>
   </fieldset>
   <label>Button sequence <textarea id="steam-macro-sequence" required placeholder="L R A DOWN"></textarea></label>
   <div class="row">
+    <button type="button" id="steam-macro-preview">Preview sequence</button>
     <button type="button" id="steam-macro-copy">Use selected cheat</button>
     <button type="submit" id="steam-macro-save" disabled>Save macro</button>
     <button type="button" id="steam-macro-remove" disabled>Remove binding</button>
   </div>
 </form>
+<p>Steam + Back cancels a running sequence and releases the Switch buttons.</p>
 <p id="steam-macro-status" role="status"></p>
+<ol id="steam-macro-preview-list" hidden></ol>
+</details>
+<details>
+<summary>Right trackpad</summary>
+<form id="steam-trackpad-form">
+  <label>Sensitivity (%) <input id="steam-pad-gain" type="number" min="25" max="200" required></label>
+  <label>Dead zone (%) <input id="steam-pad-dead" type="number" min="0" max="35" required></label>
+  <label><input id="steam-pad-invert" type="checkbox"> Invert vertical look</label>
+  <button type="submit">Save for this profile</button>
+</form>
+<p id="steam-pad-position" role="status"></p>
+<p id="steam-pad-status" role="status"></p>
+</details>
+<details>
+<summary>Profile shortcuts and backup</summary>
+<form id="steam-cycle-form">
+  <label>Cycle profiles with
+    <select id="steam-cycle-chord">
+      <option value="0">Disabled</option>
+      <option value="24576">Steam + Start</option>
+      <option value="98304">Both rear paddles</option>
+      <option value="40960">Steam + left rear paddle</option>
+      <option value="73728">Steam + right rear paddle</option>
+    </select>
+  </label>
+  <fieldset><legend>Profiles to cycle through</legend><div id="steam-cycle-profiles"></div></fieldset>
+  <button type="submit">Save shortcut</button>
+</form>
+<p>A short pulse means General (left) or Vice City (right). A long pulse means San Andreas Classic (left) or Modern (right).</p>
+<div class="row">
+  <button type="button" id="steam-export">Export active profile</button>
+  <label>Restore into active profile <input id="steam-import" type="file" accept=".json,application/json"></label>
+</div>
+<label>Copy active profile to <select id="steam-copy-target"></select></label>
+<button type="button" id="steam-copy">Copy profile</button>
+<p id="steam-profile-tools-status" role="status"></p>
 </details>
 <details>
 <summary>Haptics and connection chime</summary>
@@ -740,7 +785,7 @@ async function changeGameProfile() {
     refreshGameOptions();
     return;
   }
-  if (mapBusy || macroBusy) {
+  if (mapBusy || macroBusy || profileToolsBusy) {
     showGameProfile(deviceProfile);
     gameProfileStatus.textContent = 'Wait for the current save to finish.';
     return;
@@ -1190,6 +1235,7 @@ function setProfileEditorState() {
 
 function resetProfileEditors() {
   mapDirty = false;
+  trackpadDirty = false;
   copiedCheat = undefined;
   steamMapStatus.textContent = '';
   macroStatus.textContent = '';
@@ -1297,10 +1343,14 @@ async function submitSteamMacro(remove) {
     let body = new Uint8Array([13, slot]);
     if (!remove) {
       if (!chord) throw new Error('Select a paddle or button combination.');
-      const cheat = copiedCheat || parseCheats(macroSequence.value.trim(), 1)[0];
-      const speed = document.querySelector('#cheat-speed').value;
-      const [press, gap] = {fast: [75, 40], normal: [100, 90], slow: [140, 120]}[speed];
-      const phases = encodeSequence(cheat.steps, press, gap);
+      if ((chord & cancelMask) === cancelMask || (cycleMask && (cycleMask & chord) === chord)) {
+        throw new Error('This trigger overlaps a controller shortcut.');
+      }
+      if (deviceChords.some((saved, index) => index !== slot && saved &&
+          ((saved & chord) === saved || (saved & chord) === chord))) {
+        throw new Error('This trigger overlaps another macro in this profile.');
+      }
+      const phases = draftMacroPhases();
       if (phases.length > 1000) throw new Error('Use a shorter sequence for an on-device macro.');
       body = new Uint8Array([12, slot, chord & 255, (chord >> 8) & 255, chord >> 16, ...phases]);
     }
@@ -1320,6 +1370,269 @@ macroForm.addEventListener('submit', event => {
   submitSteamMacro(false);
 });
 macroRemove.addEventListener('click', () => submitSteamMacro(true));
+
+const trackpadForm = document.querySelector('#steam-trackpad-form');
+const trackpadGain = document.querySelector('#steam-pad-gain');
+const trackpadDead = document.querySelector('#steam-pad-dead');
+const trackpadInvert = document.querySelector('#steam-pad-invert');
+const trackpadPosition = document.querySelector('#steam-pad-position');
+const trackpadStatus = document.querySelector('#steam-pad-status');
+const cycleForm = document.querySelector('#steam-cycle-form');
+const cycleChord = document.querySelector('#steam-cycle-chord');
+const profileToolsStatus = document.querySelector('#steam-profile-tools-status');
+const copyTarget = document.querySelector('#steam-copy-target');
+const profileNames = ['General', 'Vice City', 'San Andreas Classic', 'San Andreas Modern'];
+const cycleProfiles = profileNames.map((name, index) => {
+  const label = document.createElement('label');
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.value = 1 << index;
+  label.append(checkbox, name);
+  document.querySelector('#steam-cycle-profiles').append(label);
+  copyTarget.add(new Option(name, index));
+  return checkbox;
+});
+let trackpadDirty = false;
+let cycleDirty = false;
+let profileToolsBusy = false;
+let cycleMask = 0;
+const cancelMask = (1 << 12) | (1 << 13);
+const chordNames = mask => steamInputNames.filter((_, index) => mask & (1 << index)).join(' + ');
+
+async function profileTool(body, status, message) {
+  try {
+    await manage('/steam', new Uint8Array(body));
+    status.textContent = message;
+    return true;
+  } catch (error) {
+    status.textContent = error.message;
+    return false;
+  }
+}
+trackpadForm.addEventListener('input', () => { trackpadDirty = true; });
+trackpadForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const saved = await profileTool(
+    [15, Number(trackpadGain.value), Number(trackpadDead.value), Number(trackpadInvert.checked)],
+    trackpadStatus, 'Trackpad settings saved.');
+  if (saved) trackpadDirty = false;
+  await updateSettings();
+});
+cycleForm.addEventListener('change', () => { cycleDirty = true; });
+cycleForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const enabled = cycleProfiles.reduce((mask, box) => box.checked ? mask | Number(box.value) : mask, 0);
+  const chord = Number(cycleChord.value);
+  if (chord && (!enabled || !(enabled & (enabled - 1)))) {
+    profileToolsStatus.textContent = 'Choose at least two profiles to cycle through.';
+    return;
+  }
+  if (chord && deviceChords.some(saved => saved && (chord & saved) === saved)) {
+    profileToolsStatus.textContent = 'The shortcut overlaps a macro trigger in this profile.';
+    return;
+  }
+  const saved = await profileTool([16, enabled, chord & 255, (chord >> 8) & 255, chord >> 16],
+    profileToolsStatus, 'Profile shortcut saved.');
+  if (saved) cycleDirty = false;
+  await updateSettings();
+});
+
+function showProfileTools(data) {
+  if (Array.isArray(data.steam_trackpad)) {
+    if (!trackpadDirty) {
+      trackpadGain.value = data.steam_trackpad[0];
+      trackpadDead.value = data.steam_trackpad[1];
+      trackpadInvert.checked = Boolean(data.steam_trackpad[2]);
+    }
+    trackpadPosition.textContent = `Live right stick · X ${data.steam_trackpad_xy[0] - 128} / Y ${128 - data.steam_trackpad_xy[1]}`;
+  }
+  cycleMask = data.steam_cycle_chord || 0;
+  if (!cycleDirty) {
+    cycleChord.value = cycleMask;
+    cycleProfiles.forEach(box => { box.checked = Boolean(data.steam_cycle_profiles & Number(box.value)); });
+  }
+}
+
+async function captureSteamInput(combination, status) {
+  status.textContent = combination ? 'Release all controls, then hold your combination.' :
+    'Release all controls, then press and hold a button.';
+  let best = 0;
+  let released = false;
+  const start = Date.now();
+  while (Date.now() - start < 5000) {
+    const response = await fetch('/status', {cache: 'no-store', signal: AbortSignal.timeout(1000)});
+    if (!response.ok) throw new Error('PiShock status unavailable.');
+    const {steam, steam_pressed: mask} = await response.json();
+    if (steam !== 'ready') throw new Error('Connect the Steam Controller first.');
+    if (!mask) {
+      if (best) return best;
+      released = true;
+    } else if (released) {
+      if (!combination && !(mask & (mask - 1))) return mask;
+      if (!best || (mask & best) === best) best = mask;
+      status.textContent = `${chordNames(best)} · release to confirm`;
+    }
+    await new Promise(resolve => setTimeout(resolve, 125));
+  }
+  if (combination && best) return best;
+  throw new Error('No button detected. Try holding it a little longer.');
+}
+
+function captureButton(id, statusId, combination, apply) {
+  const button = document.querySelector(id);
+  const status = document.querySelector(statusId);
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      const mask = await captureSteamInput(combination, status);
+      apply(mask);
+      status.textContent = `Detected ${chordNames(mask)}.`;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+captureButton('#capture-map', '#capture-map-status', false, mask => {
+  steamMapFields[Math.log2(mask)].focus();
+});
+captureButton('#capture-macro', '#capture-macro-status', true, mask => {
+  macroButtons.forEach(box => { box.checked = Boolean(mask & Number(box.value)); });
+});
+
+function draftMacroPhases() {
+  const cheat = copiedCheat || parseCheats(macroSequence.value.trim(), 1)[0];
+  const speed = document.querySelector('#cheat-speed').value;
+  const [press, gap] = {fast: [75, 40], normal: [100, 90], slow: [140, 120]}[speed];
+  return encodeSequence(cheat.steps, press, gap);
+}
+
+function previewPhases(phases) {
+  const output = document.querySelector('#steam-macro-preview-list');
+  output.replaceChildren();
+  for (let i = 0; i < phases.length; i += 5) {
+    const [shared, face, direction, low, high] = phases.slice(i, i + 5);
+    const names = switchOutputNames.slice(1, 9).filter((_, bit) => face & (1 << bit))
+      .concat(switchOutputNames.slice(9, 15).filter((_, bit) => shared & (1 << bit)));
+    if (direction < 8) names.push(['↑','↗','→','↘','↓','↙','←','↖'][direction]);
+    const row = document.createElement('li');
+    row.textContent = `${names.join(' + ') || 'Release / wait'} · ${low + 256 * high} ms`;
+    output.append(row);
+  }
+  output.hidden = false;
+}
+
+async function readProfileBackup() {
+  const response = await fetch('/steam', {
+    method: 'POST', body: new Uint8Array([17]), headers: {'X-UARTSwitchCon': '1'},
+    signal: AbortSignal.timeout(4000)
+  });
+  if (!response.ok) throw new Error(await response.text());
+  const data = new Uint8Array(await response.arrayBuffer());
+  if (data[0] !== 1 || data.length < 44) throw new Error('Unknown profile backup format.');
+  const backup = {version: 1, map: [...data.slice(1, 21)], trackpad: [...data.slice(21, 24)], macros: []};
+  let index = 24;
+  for (let slot = 0; slot < 4; slot++) {
+    const size = data[index++] + 256 * data[index++];
+    const chord = data[index++] | data[index++] << 8 | data[index++] << 16;
+    backup.macros.push({chord, phases: [...data.slice(index, index + size)]});
+    index += size;
+  }
+  if (index !== data.length) throw new Error('The profile backup is incomplete.');
+  return backup;
+}
+
+function validateBackup(backup) {
+  const integers = (items, count, max) => Array.isArray(items) && items.length === count &&
+    items.every(value => Number.isInteger(value) && value >= 0 && value <= max);
+  if (backup?.version !== 1 || !integers(backup.map, 20, 19) ||
+      backup.map.some((value, index) => value === 19 && index !== 17) ||
+      !integers(backup.trackpad, 3, 200) || backup.trackpad[0] < 25 ||
+      backup.trackpad[1] > 35 || backup.trackpad[2] > 1 ||
+      !Array.isArray(backup.macros) || backup.macros.length !== 4) {
+    throw new Error('Invalid profile backup.');
+  }
+  for (const macro of backup.macros) {
+    if (!macro || !Number.isInteger(macro.chord) || macro.chord < 0 || macro.chord > 0xfffff ||
+        !Array.isArray(macro.phases) || macro.phases.length > 1000 || macro.phases.length % 5 ||
+        !integers(macro.phases, macro.phases.length, 255) ||
+        Boolean(macro.phases.length) !== Boolean(macro.chord)) throw new Error('Invalid macro in profile backup.');
+    let total = 0;
+    for (let i = 0; i < macro.phases.length; i += 5) {
+      const duration = macro.phases[i + 3] + 256 * macro.phases[i + 4];
+      total += duration;
+      if (macro.phases[i + 2] > 8 || duration < 35 || duration > 5000 || total > 120000) {
+        throw new Error('Invalid macro timing in profile backup.');
+      }
+    }
+  }
+}
+
+async function restoreProfileBackup(backup, target) {
+  validateBackup(backup);
+  if (!Number.isInteger(target) || target < 0 || target > 3) throw new Error('Select a target profile.');
+  const body = [18, target, 1, ...backup.map, ...backup.trackpad];
+  for (const {chord, phases} of backup.macros) {
+    body.push(phases.length & 255, phases.length >> 8, chord & 255, (chord >> 8) & 255, chord >> 16, ...phases);
+  }
+  await manage('/steam', new Uint8Array(body));
+}
+
+async function runProfileTool(action) {
+  if (profileToolsBusy || mapBusy || macroBusy || changingProfile) return;
+  profileToolsBusy = true;
+  try {
+    await action();
+  } catch (error) {
+    profileToolsStatus.textContent = error.message;
+  } finally {
+    profileToolsBusy = false;
+    await updateSettings();
+  }
+}
+document.querySelector('#steam-export').addEventListener('click', () => runProfileTool(async () => {
+  const backup = await readProfileBackup();
+  const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], {type: 'application/json'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'pishock-steam-profile.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  profileToolsStatus.textContent = 'Active profile exported.';
+}));
+document.querySelector('#steam-import').addEventListener('change', event => {
+  const input = event.target;
+  const file = input.files[0];
+  input.value = '';
+  if (!file || !confirm('Replace the saved mapping, trackpad tuning, and macros in this profile?')) return;
+  runProfileTool(async () => {
+    if (file.size > 60000) throw new Error('Choose a PiShock profile backup under 60 KB.');
+    const target = deviceProfile;
+    await restoreProfileBackup(JSON.parse(await file.text()), target);
+    resetProfileEditors();
+    profileToolsStatus.textContent = 'Active profile restored.';
+  });
+});
+document.querySelector('#steam-copy').addEventListener('click', () => runProfileTool(async () => {
+  const target = Number(copyTarget.value);
+  if (!Number.isInteger(deviceProfile) || target === deviceProfile) throw new Error('Choose a different profile.');
+  if (!confirm(`Replace the saved settings and macros in ${profileNames[target]}?`)) return;
+  const backup = await readProfileBackup();
+  await restoreProfileBackup(backup, target);
+  resetProfileEditors();
+  profileToolsStatus.textContent = `Copied to ${profileNames[target]} and activated it.`;
+}));
+document.querySelector('#steam-macro-preview').addEventListener('click', async () => {
+  try {
+    const phases = macroSequence.value.trim() ? draftMacroPhases() :
+      (await readProfileBackup()).macros[Number(macroSlot.value)].phases;
+    if (!phases.length) throw new Error('Enter a sequence or choose a slot with a saved macro.');
+    previewPhases(phases);
+  } catch (error) {
+    macroStatus.textContent = error.message;
+  }
+});
 
 async function steamCommand(command) {
   try {
@@ -1471,6 +1784,7 @@ async function updateSettings() {
     showSteamMap(data);
     deviceChords = Array.isArray(data.steam_macros) ? data.steam_macros : [];
     showSteamMacros();
+    showProfileTools(data);
     steamRumble.checked = Boolean(data.steam_rumble);
     chimeAuto.checked = Boolean(data.steam_chime_auto);
     chimePreview.disabled = data.steam !== 'ready';
