@@ -17,9 +17,10 @@ the frame. The Switch and individual games provide their own feedback.
 | Method and path | Behavior |
 | --- | --- |
 | `GET /api/v1` | API version and endpoint discovery |
-| `GET /status` | JSON with LAN `ip`, mDNS `host`, saved-network flag `saved`, firmware `version`, live Switch connection `paired`, and sequence playback flag `sequence` |
+| `GET /status` | JSON with LAN `ip`, mDNS `host`, saved-network flag `saved`, firmware `version`, live Switch connection `paired`, and sequence playback flag `sequence`, and Steam BLE connection state `steam` |
 | `POST /input` | Replace controller input with a state frame. Cancels any running sequence |
 | `POST /sequence` | Schedule timed frames on the PiShock |
+| `POST /steam` | Pair the 2015 Steam Controller, test either trackpad, or toggle rumble forwarding |
 | `POST /pair` | Enter pairing, or disconnect the current Switch so it can pair again. Empty body |
 | `POST /wifi` | Save or forget a Wi-Fi network. The prior LAN connection may drop |
 | `POST /update` | Write an OTA-capable PiShock app image, verify it, and reboot into it |
@@ -42,7 +43,7 @@ input after about 350 ms without a refresh.
 
 ## Management requests
 
-Send `X-UARTSwitchCon: 1` with `/sequence`, `/pair`, `/wifi`, and `/update`.
+Send `X-UARTSwitchCon: 1` with `/sequence`, `/pair`, `/steam`, `/wifi`, and `/update`.
 
 - **Sequence:** Concatenate five-byte phases. Each phase contains the first
   three bytes of an input frame and a little-endian unsigned 16-bit duration in
@@ -50,6 +51,7 @@ Send `X-UARTSwitchCon: 1` with `/sequence`, `/pair`, `/wifi`, and `/update`.
   request is limited to 5120 bytes and 120 seconds. Begin with a brief neutral
   phase to give the Switch report loop time to start. Poll `/status` for
   playback state or send a neutral `/input` frame to stop.
+- **Steam Controller:** Send one byte. 0 scans for a controller in BLE pairing mode, 1 pulses the left pad, 2 pulses the right pad, 3 enables Switch rumble forwarding, and 4 disables it.
 - **Wi-Fi:** SSID byte length, password byte length, then their UTF-8 bytes.
   The SSID is at most 32 bytes. A password is empty for an open network or
   8–63 bytes. Send `00 00` to forget the saved network.

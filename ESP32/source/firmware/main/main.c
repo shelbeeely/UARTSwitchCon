@@ -31,6 +31,7 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "soc/rmt_reg.h"
+#include "steam_ble.h"
 
 // Set UARTSWITCHCON_LED_GPIO only for boards with a dedicated status LED.
 #ifdef UARTSWITCHCON_LED_GPIO
@@ -1021,6 +1022,8 @@ void set_protocol_cb(uint8_t protocol) {
 
 // callback for when hid host sends interrupt data
 void intr_data_cb(uint8_t report_id, uint16_t len, uint8_t* p_data) {
+  if (report_id == 0x01 || report_id == 0x10) steam_switch_rumble(p_data, len);
+  if (report_id != 0x01 || len < 12) return;
   const char* TAG = "intr_data_cb";
   // switch pairing sequence
   // Length seems to be quite important here, as the length of [49]
@@ -1302,7 +1305,7 @@ void app_main() {
 
   set_bt_address();
 
-  ESP_ERROR_CHECK(esp_bt_controller_mem_release(ESP_BT_MODE_BLE));
+
 
   esp_bt_controller_config_t bt_cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
   esp_bt_mem_release(ESP_BT_MODE_BLE);
@@ -1311,7 +1314,7 @@ void app_main() {
     return;
   }
 
-  if ((ret = esp_bt_controller_enable(ESP_BT_MODE_CLASSIC_BT)) != ESP_OK) {
+  if ((ret = esp_bt_controller_enable(ESP_BT_MODE_BTDM)) != ESP_OK) {
     ESP_LOGE(TAG, "enable controller failed: %s\n", esp_err_to_name(ret));
     return;
   }
@@ -1351,6 +1354,7 @@ void app_main() {
   //                            &SendingHandle, 0);
 
 #ifdef UARTSWITCHCON_PHONE
+  steam_init();
   phone_start();
   // GPIO0 is SW2 on the PiShock. Configure it only after normal boot.
   const gpio_config_t pairing_button = {

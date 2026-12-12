@@ -226,6 +226,17 @@ If the console asks, press and hold L + R below.</p>
 </div>
 </details>
 <details>
+<summary>Steam Controller (2015)</summary>
+<p>With Valve BLE firmware installed, turn the controller off, then hold Y and press Steam to pair.</p>
+<p id="steam-status" role="status">Open Setup to check the Steam Controller link.</p>
+<div class="row">
+  <button type="button" id="steam-pair">Pair Steam Controller</button>
+  <button type="button" id="steam-left" disabled>Test left haptic</button>
+  <button type="button" id="steam-right" disabled>Test right haptic</button>
+</div>
+<label><input id="steam-rumble" type="checkbox"> Relay Switch rumble to Steam Controller</label>
+</details>
+<details>
 <summary>Firmware updates</summary>
 <p id="update-status" role="status">Connect the PiShock and phone to home Wi-Fi to check GitHub.</p>
 <div class="row">
@@ -897,11 +908,48 @@ let updatingWifi = false;
 let pairingUntil = 0;
 let updatingFirmware = false;
 
+const steamStatus = document.querySelector('#steam-status');
+const steamPair = document.querySelector('#steam-pair');
+const steamLeft = document.querySelector('#steam-left');
+const steamRight = document.querySelector('#steam-right');
+const steamRumble = document.querySelector('#steam-rumble');
+const steamLabels = {
+  starting: 'Bluetooth is starting…',
+  idle: 'Steam Controller disconnected.',
+  scanning: 'Looking for Steam Controller…',
+  connecting: 'Connecting over BLE…',
+  configuring: 'Configuring Valve gamepad reports…',
+  ready: 'Steam Controller connected.',
+  error: 'Steam Controller connection failed. Check BLE pairing mode.'
+};
+
+function showSteam(state) {
+  steamStatus.textContent = steamLabels[state] || 'Steam Controller status unavailable.';
+  steamPair.disabled = !['idle', 'error'].includes(state);
+  steamLeft.disabled = steamRight.disabled = state !== 'ready';
+}
+
+async function steamCommand(command) {
+  try {
+    await manage('/steam', new Uint8Array([command]));
+    if (command === 0) showSteam('scanning');
+  } catch (error) {
+    steamStatus.textContent = error.message;
+    if (command >= 3) steamRumble.checked = command === 4;
+  }
+}
+steamPair.addEventListener('click', () => steamCommand(0));
+steamLeft.addEventListener('click', () => steamCommand(1));
+steamRight.addEventListener('click', () => steamCommand(2));
+steamRumble.addEventListener('change', () => steamCommand(steamRumble.checked ? 3 : 4));
+
 async function updateSettings() {
   try {
     const response = await fetch('/status', {cache: 'no-store', signal: AbortSignal.timeout(2500)});
     if (!response.ok) throw new Error('Status unavailable');
     const data = await response.json();
+    showSteam(data.steam);
+    steamRumble.checked = Boolean(data.steam_rumble);
     address.hidden = !data.ip;
     for (const [id, value] of [['wifi-host', data.host], ['wifi-ip', data.ip]]) {
       const link = document.getElementById(id);

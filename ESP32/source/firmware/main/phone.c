@@ -13,6 +13,7 @@
 #include "freertos/timers.h"
 #include "freertos/task.h"
 #include "mdns.h"
+#include "steam_ble.h"
 #include "tcpip_adapter.h"
 
 extern const char controller_html[] asm("_binary_controller_html_start");
@@ -150,8 +151,17 @@ bool phone_read(uint8_t input[7]) {
   if (!input_queue || !input_lock) return false;
   xSemaphoreTake(input_lock, portMAX_DELAY);
   bool received = false;
+  static TickType_t last_manual;
+  static bool manual_seen;
   if (!sequence) {
     received = xQueueReceive(input_queue, input, 0) == pdTRUE;
+    const TickType_t now = xTaskGetTickCount();
+    if (received) {
+      last_manual = now;
+      manual_seen = true;
+    } else if (!manual_seen || now - last_manual >= pdMS_TO_TICKS(350)) {
+      received = steam_read(input);
+    }
   } else {
     const TickType_t now = xTaskGetTickCount();
     const bool switch_connected = phone_switch_connected();
@@ -207,12 +217,34 @@ static esp_err_t api_info(httpd_req_t *req) {
       "\"sequence\":\"/sequence\","
       "\"pair\":\"/pair\","
       "\"wifi\":\"/wifi\","
-      "\"firmware\":\"/update\""
+      "\"firmware\":\"/update\","
+      "\"steam\":\"/steam\""
       "}"
       "}";
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_type(req, "application/json");
   return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t steam_control(httpd_req_t *req) {
+  if (!management_request(req) || req->content_len != 1) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Steam Controller request");
+  }
+  uint8_t command;
+  if (!read_body(req, &command, 1)) return ESP_FAIL;
+  esp_err_t result = ESP_OK;
+  switch (command) {
+    case 0: result = steam_pair(); break;
+    case 1: result = steam_pulse(0); break;
+    case 2: result = steam_pulse(1); break;
+    case 3: steam_enable_rumble(true); break;
+    case 4: steam_enable_rumble(false); break;
+    default: result = ESP_ERR_INVALID_ARG; break;
+  }
+  if (result != ESP_OK) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, esp_err_to_name(result));
+  }
+  return httpd_resp_send(req, "", 0);
 }
 
 static esp_err_t network_status(httpd_req_t *req) {
@@ -230,13 +262,14 @@ static esp_err_t network_status(httpd_req_t *req) {
   xSemaphoreTake(input_lock, portMAX_DELAY);
   bool sequence_active = sequence != NULL;
   xSemaphoreGive(input_lock);
-  char response[224];
+  char response[280];
   snprintf(response, sizeof(response),
-           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s}",
+           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s}",
            ip, hostname, saved ? "true" : "false",
            esp_ota_get_app_description()->version,
            phone_switch_connected() ? "true" : "false",
-           sequence_active ? "true" : "false");
+           sequence_active ? "true" : "false", steam_status(),
+           steam_rumble_enabled() ? "true" : "false");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_type(req, "application/json");
   return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
@@ -390,7 +423,7 @@ void phone_start(void) {
   httpd_handle_t server = NULL;
   httpd_config_t http = HTTPD_DEFAULT_CONFIG();
   http.stack_size = 6144;
-  http.max_uri_handlers = 10;
+  http.max_uri_handlers = 11;
   http.recv_wait_timeout = 1;
   http.send_wait_timeout = 1;
   ESP_ERROR_CHECK(httpd_start(&server, &http));
@@ -419,6 +452,8 @@ void phone_start(void) {
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &status));
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &wifi));
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &pair));
+  const httpd_uri_t steam = {.uri = "/steam", .method = HTTP_POST, .handler = steam_control};
+  ESP_ERROR_CHECK(httpd_register_uri_handler(server, &steam));
   const httpd_uri_t update = {.uri = "/update", .method = HTTP_POST, .handler = install_update};
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &update));
   esp_ota_img_states_t state;
