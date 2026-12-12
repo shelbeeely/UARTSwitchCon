@@ -11,6 +11,10 @@
 typedef enum { STARTING, IDLE, SCANNING, CONNECTING, CONFIGURING, READY, ERROR, NOT_FOUND } steam_state_t;
 static volatile steam_state_t state;
 static volatile bool forward_rumble;
+static const char *volatile setup_step = "idle";
+static const char *volatile last_issue = "";
+static volatile unsigned advertisements;
+static volatile int match_rssi = 127;
 static volatile bool jingle_playing;
 static volatile uint32_t link_generation;
 static QueueHandle_t saved_jingle, pending_jingle;
@@ -63,7 +67,7 @@ static QueueHandle_t paired_peers;
 static esp_err_t start_scan(bool reconnect, const uint8_t *address);
 static QueueHandle_t frames;
 static uint8_t segments[8 * 18], next_segment;
-static uint32_t buttons;
+static volatile uint32_t buttons;
 static int16_t lx, ly, px, py, rx, ry;
 
 static const esp_bt_uuid_t valve_service = {
@@ -82,22 +86,103 @@ static uint8_t axis(int16_t value, bool invert) {
   return invert ? 255 - normalized : normalized;
 }
 
+// Input indices 0–18 are their report bits. Index 19 is the stick click (bit 22).
+static const uint8_t default_map[STEAM_MAP_SIZE] = {
+  8,7,6,5,1,2,4,3,15,17,18,16,9,13,10,0,0,19,12,11
+};
+static uint8_t button_map[STEAM_MAP_SIZE];
+static portMUX_TYPE map_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static bool valid_map(const uint8_t *map) {
+  for (unsigned i = 0; i < STEAM_MAP_SIZE; ++i) {
+    if (map[i] > 19 || (map[i] == 19 && i != 17)) return false;
+  }
+  return true;
+}
+
+static unsigned active_profile;
+
+unsigned steam_profile(void) {
+  return active_profile;
+}
+
+static void load_map(unsigned profile) {
+  uint8_t map[STEAM_MAP_SIZE];
+  memcpy(map, default_map, sizeof(map));
+  nvs_handle handle;
+  const char key[] = {'m', '0' + profile, 0};
+  if (nvs_open("steam_chime", NVS_READONLY, &handle) == ESP_OK) {
+    uint8_t saved[STEAM_MAP_SIZE];
+    size_t size = sizeof(saved);
+    if (nvs_get_blob(handle, profile ? key : "button_map", saved, &size) == ESP_OK &&
+        size == sizeof(saved) && valid_map(saved)) memcpy(map, saved, sizeof(saved));
+    nvs_close(handle);
+  }
+  portENTER_CRITICAL(&map_lock);
+  memcpy(button_map, map, sizeof(button_map));
+  portEXIT_CRITICAL(&map_lock);
+}
+
+esp_err_t steam_select_profile(unsigned profile) {
+  if (profile >= STEAM_PROFILE_COUNT) return ESP_ERR_INVALID_ARG;
+  if (profile == active_profile) return ESP_OK;
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
+  if (result != ESP_OK) return result;
+  result = nvs_set_u8(handle, "profile", profile);
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  if (result == ESP_OK) {
+    load_map(profile);
+    active_profile = profile;
+    // Discard a queued report generated under the previous mapping.
+    if (frames) xQueueOverwrite(frames, neutral);
+  }
+  return result;
+}
+
+esp_err_t steam_set_map(const uint8_t *map) {
+  if (!map) map = default_map;
+  if (!valid_map(map)) return ESP_ERR_INVALID_ARG;
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
+  if (result != ESP_OK) return result;
+  const char key[] = {'m', '0' + active_profile, 0};
+  result = nvs_set_blob(handle, active_profile ? key : "button_map", map, STEAM_MAP_SIZE);
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  if (result == ESP_OK) {
+    portENTER_CRITICAL(&map_lock);
+    memcpy(button_map, map, sizeof(button_map));
+    portEXIT_CRITICAL(&map_lock);
+  }
+  return result;
+}
+
+uint32_t steam_map_status(uint8_t map[STEAM_MAP_SIZE]) {
+  if (map) {
+    portENTER_CRITICAL(&map_lock);
+    memcpy(map, button_map, sizeof(button_map));
+    portEXIT_CRITICAL(&map_lock);
+  }
+  const uint32_t raw = buttons;
+  return state == READY ? (raw & 0x7ffff) | ((raw & 0x400000) >> 3) : 0;
+}
+
 static void emit_frame(void) {
-  // Preserve the physical letter labels on the two controllers.
-  static const uint8_t masks[8] = {128,64,32,16,1,2,8,4};
+  uint8_t map[STEAM_MAP_SIZE];
+  const uint32_t pressed = steam_map_status(map);
+  uint32_t mapped = 0;
+  for (unsigned i = 0; i < STEAM_MAP_SIZE; ++i) {
+    if (pressed & (1U << i)) mapped |= 1U << map[i];
+  }
   uint8_t frame[7];
   memcpy(frame, neutral, sizeof(frame));
-  for (unsigned bit = 0; bit < 8; ++bit) {
-    if (buttons & (1U << bit)) frame[1] |= masks[bit];
-  }
-  if (buttons & 0x1000) frame[0] |= 1;
-  if (buttons & 0x4000) frame[0] |= 2;
-  if (buttons & 0x400000) frame[0] |= 4;
-  if (buttons & 0x40000) frame[0] |= 8;
-  if (buttons & 0x2000) frame[0] |= 16;
-  int x = !!(buttons & 0x200) - !!(buttons & 0x400);
-  int y = !!(buttons & 0x800) - !!(buttons & 0x100);
-  if (!(buttons & 0xf00) && (buttons & 0x20000)) {
+  frame[1] = mapped >> 1;
+  frame[0] = (mapped >> 9) & 0x3f;
+  int x = !!(mapped & (1U << 17)) - !!(mapped & (1U << 18));
+  int y = !!(mapped & (1U << 16)) - !!(mapped & (1U << 15));
+  if (!(mapped & (15U << 15)) && (mapped & (1U << 19))) {
     x = (px > 9000) - (px < -9000);
     y = (py < -9000) - (py > 9000);
   }
@@ -362,7 +447,13 @@ static void reset_link(steam_state_t next) {
   xQueueOverwrite(frames, neutral);
 }
 
-static void reject_link(void) {
+static void steam_error(const char *issue) {
+  last_issue = issue;
+  state = ERROR;
+}
+
+static void reject_link(const char *issue) {
+  last_issue = issue;
   reset_link(ERROR);
   esp_ble_gattc_close(client, connection);
 }
@@ -416,20 +507,23 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
       if (param->reg.status == ESP_GATT_OK) {
         client = interface;
         state = IDLE;
-      } else state = ERROR;
+      } else steam_error("client_registration");
       break;
     case ESP_GATTC_OPEN_EVT:
       if (param->open.status != ESP_GATT_OK) {
+        last_issue = "ble_link";
         reset_link(ERROR);
         break;
       }
       connection = param->open.conn_id;
+      setup_step = "mtu";
       state = CONFIGURING;
-      if (esp_ble_gattc_send_mtu_req(client, connection) != ESP_OK) reject_link();
+      if (esp_ble_gattc_send_mtu_req(client, connection) != ESP_OK) reject_link("mtu");
       break;
     case ESP_GATTC_CFG_MTU_EVT: {
+      setup_step = "valve_service";
       esp_bt_uuid_t uuid = valve_service;
-      if (esp_ble_gattc_search_service(client, connection, &uuid) != ESP_OK) reject_link();
+      if (esp_ble_gattc_search_service(client, connection, &uuid) != ESP_OK) reject_link("valve_service");
       break;
     }
     case ESP_GATTC_SEARCH_RES_EVT:
@@ -442,7 +536,7 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
       if (param->search_cmpl.status != ESP_GATT_OK || !service_start ||
           esp_ble_gattc_get_all_char(client, connection, service_start, service_end,
                                     chars, &count, 0) != ESP_GATT_OK) {
-        reject_link();
+        reject_link("valve_service");
         break;
       }
       for (unsigned i = 0; i < count; ++i) {
@@ -456,8 +550,9 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
           input_handle = chars[i].char_handle;
         }
       }
+      setup_step = "notifications";
       if (!input_handle || !feature_handle ||
-          esp_ble_gattc_register_for_notify(client, peer, input_handle) != ESP_OK) reject_link();
+          esp_ble_gattc_register_for_notify(client, peer, input_handle) != ESP_OK) reject_link("notifications");
       break;
     }
     case ESP_GATTC_REG_FOR_NOTIFY_EVT: {
@@ -470,23 +565,25 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
                                                 cccd, &descriptor, &count) != ESP_GATT_OK ||
           !count || esp_ble_gattc_write_char_descr(client, connection, descriptor.handle,
                      sizeof(enable), enable, ESP_GATT_WRITE_TYPE_RSP,
-                     ESP_GATT_AUTH_REQ_NO_MITM) != ESP_OK) reject_link();
+                     ESP_GATT_AUTH_REQ_NO_MITM) != ESP_OK) reject_link("notifications");
       break;
     }
     case ESP_GATTC_WRITE_DESCR_EVT: {
       // Switch the Valve service from keyboard/mouse emulation to gamepad reports.
+      setup_step = "valve_mode";
       uint8_t valve_mode[] = {0x87, 3, 8, 7, 0};
       if (param->write.status != ESP_GATT_OK ||
-          feature(valve_mode, sizeof(valve_mode)) != ESP_OK) reject_link();
+          feature(valve_mode, sizeof(valve_mode)) != ESP_OK) reject_link("valve_mode");
       break;
     }
     case ESP_GATTC_WRITE_CHAR_EVT:
       if (state == CONFIGURING) {
         if (param->write.status == ESP_GATT_OK) {
           remember_peer();
+          last_issue = "";
           state = READY;
           if (jingle_autoplay) steam_jingle_play();
-        } else reject_link();
+        } else reject_link("valve_mode");
       }
       break;
     case ESP_GATTC_NOTIFY_EVT:
@@ -495,6 +592,7 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
       }
       break;
     case ESP_GATTC_DISCONNECT_EVT:
+      if (state == CONFIGURING || state == CONNECTING) last_issue = "link_dropped";
       reset_link(state == ERROR ? ERROR : IDLE);
       break;
     default:
@@ -505,11 +603,11 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
 static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) {
   switch (event) {
     case ESP_GAP_BLE_SCAN_PARAM_SET_COMPLETE_EVT:
-      if (param->scan_param_cmpl.status != ESP_BT_STATUS_SUCCESS) state = ERROR;
-      else if (state == SCANNING && esp_ble_gap_start_scanning(reconnect_scan ? 5 : 20) != ESP_OK) state = ERROR;
+      if (param->scan_param_cmpl.status != ESP_BT_STATUS_SUCCESS) steam_error("scan_setup");
+      else if (state == SCANNING && esp_ble_gap_start_scanning(reconnect_scan ? 5 : 20) != ESP_OK) steam_error("scan_start");
       break;
     case ESP_GAP_BLE_SCAN_START_COMPLETE_EVT:
-      if (param->scan_start_cmpl.status != ESP_BT_STATUS_SUCCESS) state = ERROR;
+      if (param->scan_start_cmpl.status != ESP_BT_STATUS_SUCCESS) steam_error("scan_start");
       break;
     case ESP_GAP_BLE_SCAN_RESULT_EVT: {
       if (state != SCANNING) break;
@@ -517,9 +615,12 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
         portENTER_CRITICAL(&scan_lock);
         const bool extend = extend_manual_scan;
         extend_manual_scan = false;
-        if (!extend) state = reconnect_scan ? IDLE : NOT_FOUND;
+        if (!extend) {
+          if (!reconnect_scan) last_issue = advertisements ? "no_match" : "no_advertisements";
+          state = reconnect_scan ? IDLE : NOT_FOUND;
+        }
         portEXIT_CRITICAL(&scan_lock);
-        if (extend && esp_ble_gap_start_scanning(20) != ESP_OK) state = ERROR;
+        if (extend && esp_ble_gap_start_scanning(20) != ESP_OK) steam_error("scan_start");
         break;
       }
       if (param->scan_rst.search_evt != ESP_GAP_SEARCH_INQ_RES_EVT) break;
@@ -533,14 +634,18 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
           ((length == 15 && !memcmp(name, "SteamController", 15)) ||
            (length == 16 && !memcmp(name, "Steam Controller", 16)));
       portENTER_CRITICAL(&scan_lock);
+      ++advertisements;
       const uint8_t *target = reconnect_scan ? remembered_peer : (manual_target ? manual_peer : NULL);
       const bool match = target ? !memcmp(target, param->scan_rst.bda, sizeof(esp_bd_addr_t)) : steam_name;
-      if (match) state = CONNECTING;
+      if (match) {
+        match_rssi = param->scan_rst.rssi;
+        state = CONNECTING;
+      }
       portEXIT_CRITICAL(&scan_lock);
       if (!match) break;
       memcpy(peer, param->scan_rst.bda, sizeof(peer));
       esp_ble_gap_stop_scanning();
-      if (esp_ble_gattc_open(client, peer, param->scan_rst.ble_addr_type, true) != ESP_OK) state = ERROR;
+      if (esp_ble_gattc_open(client, peer, param->scan_rst.ble_addr_type, true) != ESP_OK) steam_error("ble_link");
       break;
     }
     case ESP_GAP_BLE_SEC_REQ_EVT:
@@ -554,10 +659,19 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
 }
 
 void steam_init(void) {
+  nvs_handle handle;
+  if (nvs_open("steam_chime", NVS_READONLY, &handle) == ESP_OK) {
+    uint8_t profile;
+    if (nvs_get_u8(handle, "profile", &profile) == ESP_OK && profile < STEAM_PROFILE_COUNT) {
+      active_profile = profile;
+    }
+    nvs_close(handle);
+  }
+  load_map(active_profile);
   frames = xQueueCreate(1, sizeof(neutral));
   if (!frames || esp_ble_gap_register_callback(gap_event) != ESP_OK ||
       esp_ble_gattc_register_callback(gatt_event) != ESP_OK) {
-    state = ERROR;
+    steam_error("initialization");
     return;
   }
   saved_jingle = xQueueCreate(1, sizeof(jingle_t));
@@ -585,7 +699,7 @@ void steam_init(void) {
     vQueueDelete(paired_peers);
     paired_peers = NULL;
   }
-  if (esp_ble_gattc_app_register(0) != ESP_OK) state = ERROR;
+  if (esp_ble_gattc_app_register(0) != ESP_OK) steam_error("client_registration");
 }
 
 static esp_err_t start_scan(bool reconnect, const uint8_t *address) {
@@ -596,6 +710,9 @@ static esp_err_t start_scan(bool reconnect, const uint8_t *address) {
     if (address) memcpy(manual_peer, address, sizeof(manual_peer));
     reconnect_scan = false;
     extend_manual_scan = true;
+    advertisements = 0;
+    match_rssi = 127;
+    last_issue = "";
     portEXIT_CRITICAL(&scan_lock);
     return ESP_OK;
   }
@@ -608,6 +725,9 @@ static esp_err_t start_scan(bool reconnect, const uint8_t *address) {
   manual_target = address != NULL;
   if (address) memcpy(manual_peer, address, sizeof(manual_peer));
   extend_manual_scan = false;
+  advertisements = 0;
+  match_rssi = 127;
+  if (!reconnect) last_issue = "";
   state = SCANNING;
   portEXIT_CRITICAL(&scan_lock);
 
@@ -620,7 +740,7 @@ static esp_err_t start_scan(bool reconnect, const uint8_t *address) {
     .scan_duplicate = BLE_SCAN_DUPLICATE_DISABLE,
   };
   esp_err_t result = esp_ble_gap_set_scan_params(&scan);
-  if (result != ESP_OK) state = ERROR;
+  if (result != ESP_OK) steam_error("scan_setup");
   return result;
 }
 
@@ -632,6 +752,15 @@ const char *steam_status(void) {
   static const char *const names[] = {"starting","idle","scanning","connecting","configuring","ready","error","not_found"};
   const steam_state_t current = state;
   return current == SCANNING && reconnect_scan ? "reconnecting" : names[current];
+}
+
+steam_diagnostics_t steam_diagnostics(void) {
+  return (steam_diagnostics_t){
+    .step = setup_step,
+    .issue = last_issue,
+    .advertisements = advertisements,
+    .rssi = match_rssi,
+  };
 }
 
 bool steam_read(uint8_t input[7]) {

@@ -10,7 +10,14 @@
 #define STEAM_JINGLE_MAX_BYTES (3 + 2 * STEAM_JINGLE_TRACK_BYTES)
 #define STEAM_JINGLE_MAX_MS 15000
 
+#define STEAM_MAP_SIZE 20
+#define STEAM_PROFILE_COUNT 4
+unsigned steam_profile(void);
+esp_err_t steam_select_profile(unsigned profile);
+
 void steam_init(void);
+esp_err_t steam_set_map(const uint8_t *map);
+uint32_t steam_map_status(uint8_t map[STEAM_MAP_SIZE]);
 bool steam_jingle_autoplay(void);
 bool steam_jingle_custom(void);
 esp_err_t steam_jingle_set_autoplay(bool enabled);
@@ -18,6 +25,15 @@ esp_err_t steam_jingle_save(const uint8_t *notes, size_t size);
 esp_err_t steam_jingle_play(void);
 esp_err_t steam_pair(const uint8_t *address);
 const char *steam_status(void);
+
+typedef struct {
+  const char *step;
+  const char *issue;
+  unsigned advertisements;
+  int rssi;
+} steam_diagnostics_t;
+
+steam_diagnostics_t steam_diagnostics(void);
 bool steam_read(uint8_t input[7]);
 esp_err_t steam_pulse(unsigned pad);
 void steam_enable_rumble(bool enabled);

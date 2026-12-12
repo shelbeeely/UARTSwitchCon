@@ -183,7 +183,7 @@ recovery installation uses the four OTA migration files listed above.
 
 This experimental feature uses the 2015 Steam Controller with Valve's BLE
 firmware. Turn it off, then hold **Y** and press **Steam** to enter BLE pairing.
-Open **Setup → Steam Controller (2015) → Pair Steam Controller**. After
+Open **Steam Controller → Pair Steam Controller**. After
 pairing the Switch separately, the PiShock bridges controls directly.
 
 The stick maps to the left stick. The right trackpad maps to the right stick
@@ -198,14 +198,18 @@ and [Linux Steam haptic command format](https://github.com/torvalds/linux/blob/m
 
 After the first successful pairing, the PiShock remembers the controller and
 reconnects when it advertises again in Valve BLE mode, including after a PiShock
-reboot. The Setup pairing button can still select another controller.
+reboot. The pairing button can still select another controller.
+
+Use **Steam Controller → Button mapping** to remap digital inputs, including both rear paddles. Saved bindings apply on the PiShock after reboot.
+Use **Macro triggers** to store up to four sequences on the PiShock. Assign a
+paddle or a physical button combination. A trigger runs once per press and
+uses the same sequence timing as the Cheats tab.
 
 #### Steam Controller connection chime
 
 After the Valve BLE link is ready, the PiShock defaults to playing
 **Dragonborn – Optimized Connection Chime** through both trackpads. The right
-pad plays Lead Horn and the left pad plays Low Strings. In **Setup →
-Steam Controller (2015) → Connection chime**, preview the current tune,
+pad plays Lead Horn and the left pad plays Low Strings. In **Steam Controller → Haptics and connection chime**, preview the current tune,
 import a replacement MusicXML file, turn playback on connection off, or restore
 the default. The PiShock retains imported notes and the playback setting across
 reboots. The stock power-on and shutdown sounds remain under Valve firmware control.
@@ -215,3 +219,15 @@ part plays on the left. For two parts at a shared tempo, name them Left and
 Right to select the pads, or order the lead (right) first and accompaniment
 (left) second. Ties and rests are supported. Each part supports pitches C3–C6,
 50–4000 ms per note or rest, and up to 96 notes or rests within 15 seconds.
+
+### Game profiles
+
+Use the Game selector to activate General, Vice City, or San Andreas. San
+Andreas can store separate Modern and Classic button maps and macro triggers.
+Match the scheme in the game's Controls menu. In Steam Controller → Button
+mapping, select On Foot, In Vehicle, BMX, or Flight to see the corresponding
+Switch action labels. The context changes the labels. The map belongs to the
+active game and scheme.
+
+The Cheats tab shows built-in and imported sequences for the selected game.
+Existing unassigned imports remain in General / Imported.
