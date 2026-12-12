@@ -199,12 +199,15 @@ and [Linux Steam haptic command format](https://github.com/torvalds/linux/blob/m
 #### Steam Controller connection chime
 
 After the Valve BLE link is ready, the PiShock defaults to playing
-**Dragonborn – Connection Chime** through the left trackpad. In **Setup →
+**Dragonborn – Optimized Connection Chime** through both trackpads. The right
+pad plays Lead Horn and the left pad plays Low Strings. In **Setup →
 Steam Controller (2015) → Connection chime**, preview the current tune,
 import a replacement MusicXML file, turn playback on connection off, or restore
 the default. The PiShock retains imported notes and the playback setting across
 reboots. The stock power-on and shutdown sounds remain under Valve firmware control.
 
-Use an uncompressed partwise MusicXML file with a single melody in the first
-part. Ties and rests are supported. Use pitches C3–C6, 50–4000 ms per note or
-rest, and up to 96 notes or rests within 15 seconds.
+Use an uncompressed partwise MusicXML file with one melody per part. A single
+part plays on the left. For two parts at a shared tempo, name them Left and
+Right to select the pads, or order the lead (right) first and accompaniment
+(left) second. Ties and rests are supported. Each part supports pitches C3–C6,
+50–4000 ms per note or rest, and up to 96 notes or rests within 15 seconds.

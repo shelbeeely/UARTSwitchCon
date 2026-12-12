@@ -6,7 +6,9 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-#define STEAM_JINGLE_MAX_BYTES (96 * 3)
+#define STEAM_JINGLE_TRACK_BYTES (96 * 3)
+#define STEAM_JINGLE_MAX_BYTES (3 + 2 * STEAM_JINGLE_TRACK_BYTES)
+#define STEAM_JINGLE_MAX_MS 15000
 
 void steam_init(void);
 bool steam_jingle_autoplay(void);

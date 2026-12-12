@@ -236,7 +236,7 @@ If the console asks, press and hold L + R below.</p>
 </div>
 <label><input id="steam-rumble" type="checkbox"> Relay Switch rumble to Steam Controller</label>
 <h3>Connection chime</h3>
-<p id="chime-score">Dragonborn – Connection Chime</p>
+<p id="chime-score">Dragonborn – Optimized Connection Chime</p>
 <label><input id="chime-auto" type="checkbox" checked> Play when the Steam Controller connects</label>
 <label>Import MusicXML <input id="chime-file" type="file" accept=".musicxml,.xml"></label>
 <div class="actions">
@@ -963,12 +963,35 @@ function musicXmlNotes(xml) {
   if (score.querySelector('parsererror') || score.documentElement.localName !== 'score-partwise') {
     throw new Error('Choose an uncompressed partwise MusicXML file.');
   }
-  const part = score.documentElement.querySelector(':scope > part');
-  if (!part) throw new Error('The score has no parts.');
+  const parts = [...score.documentElement.children].filter(item => item.localName === 'part');
+  if (parts.length < 1 || parts.length > 2) throw new Error('Use one or two MusicXML parts.');
+  if (parts.length === 1) return new Uint8Array([9, ...musicXmlTrack(parts[0], 120)]);
+
+  const tempos = new Set(parts.flatMap(part => [...part.querySelectorAll('measure > direction')]
+    .map(musicXmlTempo).filter(value => value !== undefined)));
+  if (tempos.size > 1) throw new Error('Use one shared tempo for a two-part chime.');
+  const tempo = tempos.values().next().value ?? 120;
+  const partNames = new Map([...score.querySelectorAll('part-list > score-part')]
+    .map(item => [item.id, item.querySelector('part-name')?.textContent.trim().toLowerCase()]));
+  const leftIndex = parts.findIndex(part => partNames.get(part.id) === 'left');
+  const rightIndex = parts.findIndex(part => partNames.get(part.id) === 'right');
+  const firstIsLeft = leftIndex === 0 || rightIndex === 1;
+  const left = musicXmlTrack(parts[firstIsLeft ? 0 : 1], tempo);
+  const right = musicXmlTrack(parts[firstIsLeft ? 1 : 0], tempo);
+  return new Uint8Array([9, 255, left.length & 255, left.length >> 8, ...left, ...right]);
+}
+
+function musicXmlTempo(direction) {
+  const bpm = direction.querySelector('sound[tempo]')?.getAttribute('tempo') ??
+    direction.querySelector('metronome > per-minute')?.textContent;
+  return bpm === undefined ? undefined : Number(bpm);
+}
+
+function musicXmlTrack(part, tempo) {
   const pitches = {C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11};
   const notes = [];
   let divisions = 1;
-  let tempo = 120;
+  let elapsed = 0;
   let tied = false;
   for (const measure of part.children) {
     for (const item of measure.children) {
@@ -976,9 +999,7 @@ function musicXmlNotes(xml) {
         divisions = Number(item.querySelector('divisions').textContent);
       }
       if (item.localName === 'direction') {
-        const bpm = item.querySelector('sound[tempo]')?.getAttribute('tempo') ??
-          item.querySelector('metronome > per-minute')?.textContent;
-        if (bpm !== undefined) tempo = Number(bpm);
+        tempo = musicXmlTempo(item) ?? tempo;
       }
       if (item.localName === 'backup' || item.localName === 'forward' ||
           item.querySelector(':scope > chord')) {
@@ -986,7 +1007,9 @@ function musicXmlNotes(xml) {
       }
       if (item.localName !== 'note' || item.querySelector('grace')) continue;
       const duration = Number(item.querySelector('duration')?.textContent);
-      const ms = Math.round(duration * 60000 / (divisions * tempo));
+      const end = elapsed + duration * 60000 / (divisions * tempo);
+      const ms = Math.round(end) - Math.round(elapsed);
+      elapsed = end;
       const pitch = item.querySelector('pitch');
       const midi = item.querySelector('rest') ? 0 :
         (Number(pitch?.querySelector('octave')?.textContent) + 1) * 12 +
@@ -1008,7 +1031,7 @@ function musicXmlNotes(xml) {
       notes.reduce((total, note) => total + note.ms, 0) > 15000) {
     throw new Error('Use up to 96 notes or rests, 50 ms to 4 seconds each, and 15 seconds total.');
   }
-  return new Uint8Array([9, ...notes.flatMap(({midi, ms}) => [midi, ms & 255, ms >> 8])]);
+  return notes.flatMap(({midi, ms}) => [midi, ms & 255, ms >> 8]);
 }
 
 async function chimeCommand(body, message) {
@@ -1051,7 +1074,7 @@ async function updateSettings() {
     chimePreview.disabled = data.steam !== 'ready';
     chimeDefault.disabled = !data.steam_chime_custom;
     document.querySelector('#chime-score').textContent = data.steam_chime_custom ?
-      'Custom chime' : 'Dragonborn – Connection Chime';
+      'Custom chime' : 'Dragonborn – Optimized Connection Chime';
     address.hidden = !data.ip;
     for (const [id, value] of [['wifi-host', data.host], ['wifi-ip', data.ip]]) {
       const link = document.getElementById(id);

@@ -16,8 +16,14 @@ static volatile uint32_t link_generation;
 static QueueHandle_t saved_jingle, pending_jingle;
 
 typedef struct {
-  uint8_t length;
-  uint8_t notes[STEAM_JINGLE_MAX_BYTES];
+  uint16_t length;
+  uint8_t notes[STEAM_JINGLE_TRACK_BYTES];
+} jingle_track_t;
+
+enum { LEFT_PAD, RIGHT_PAD, PAD_COUNT };
+
+typedef struct {
+  jingle_track_t tracks[PAD_COUNT];
 } jingle_t;
 
 typedef struct {
@@ -25,12 +31,20 @@ typedef struct {
   jingle_t score;
 } jingle_request_t;
 
-// Dragonborn - Connection Chime. MIDI pitch and little-endian milliseconds.
-static const jingle_t default_jingle = {39, {
-  0, 8, 7, 59, 44, 1, 61, 44, 1,
-  62, 8, 7, 59, 44, 1, 61, 44, 1,
-  62, 8, 7, 64, 44, 1, 61, 44, 1, 62, 44, 1,
-  64, 44, 1, 66, 88, 2, 59, 220, 5,
+// Dragonborn - Optimized Connection Chime, 112 BPM.
+// Each note stores its MIDI pitch and little-endian duration in milliseconds.
+static const jingle_t default_jingle = {.tracks = {
+  [LEFT_PAD] = {30, {
+      59, 12, 1,  59, 12, 1,  59, 47, 4,  66, 24, 2,
+      55, 12, 1,  55, 12, 1,  55, 47, 4,  57, 24, 2,
+      54, 47, 4,  59, 48, 4,
+  }},
+  [RIGHT_PAD] = {39, {
+      59, 12, 1,  61, 12, 1,  62, 47, 4,  59, 12, 1,
+      61, 12, 1,  62, 47, 4,  59, 12, 1,  61, 12, 1,
+      62, 24, 2,  64, 12, 1,  61, 11, 1,  62, 24, 2,
+      59, 48, 4,
+  }},
 }};
 static const uint16_t half_period_us[] = {
   3822, 3608, 3405, 3214, 3034, 2863, 2703, 2551, 2408, 2273, 2145, 2025,
@@ -153,7 +167,7 @@ static esp_err_t feature(uint8_t *packet, size_t length) {
 }
 
 static bool valid_jingle(const uint8_t *notes, size_t size) {
-  if (!size || size > STEAM_JINGLE_MAX_BYTES || size % 3) return false;
+  if (!size || size > STEAM_JINGLE_TRACK_BYTES || size % 3) return false;
   unsigned total = 0;
   bool pitched = false;
   for (size_t i = 0; i < size; i += 3) {
@@ -163,7 +177,30 @@ static bool valid_jingle(const uint8_t *notes, size_t size) {
     pitched |= pitch != 0;
     total += duration;
   }
-  return pitched && total <= 15000;
+  return pitched && total <= STEAM_JINGLE_MAX_MS;
+}
+
+static bool decode_jingle(jingle_t *score, const uint8_t *notes, size_t size) {
+  if (!size || size > STEAM_JINGLE_MAX_BYTES) return false;
+  size_t left_size = size;
+  size_t right_size = 0;
+  if (notes[0] == 0xff) {
+    if (size < 3) return false;
+    left_size = read16(notes + 1);
+    notes += 3;
+    size -= 3;
+    if (left_size >= size) return false;
+    right_size = size - left_size;
+  }
+  if (!valid_jingle(notes, left_size) ||
+      (right_size && !valid_jingle(notes + left_size, right_size))) return false;
+
+  memset(score, 0, sizeof(*score));
+  score->tracks[LEFT_PAD].length = left_size;
+  memcpy(score->tracks[LEFT_PAD].notes, notes, left_size);
+  score->tracks[RIGHT_PAD].length = right_size;
+  memcpy(score->tracks[RIGHT_PAD].notes, notes + left_size, right_size);
+  return true;
 }
 
 static void load_jingle(void) {
@@ -174,9 +211,7 @@ static void load_jingle(void) {
     if (nvs_get_u8(handle, "autoplay", &autoplay) == ESP_OK) jingle_autoplay = autoplay != 0;
     uint8_t notes[STEAM_JINGLE_MAX_BYTES];
     size_t size = sizeof(notes);
-    if (nvs_get_blob(handle, "score", notes, &size) == ESP_OK && valid_jingle(notes, size)) {
-      memcpy(score.notes, notes, size);
-      score.length = size;
+    if (nvs_get_blob(handle, "score", notes, &size) == ESP_OK && decode_jingle(&score, notes, size)) {
       jingle_custom = true;
     }
     nvs_close(handle);
@@ -200,7 +235,8 @@ esp_err_t steam_jingle_set_autoplay(bool enabled) {
 
 esp_err_t steam_jingle_save(const uint8_t *notes, size_t size) {
   if (!saved_jingle) return ESP_ERR_INVALID_STATE;
-  if (size && !valid_jingle(notes, size)) return ESP_ERR_INVALID_ARG;
+  jingle_t score = default_jingle;
+  if (size && !decode_jingle(&score, notes, size)) return ESP_ERR_INVALID_ARG;
   nvs_handle handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
@@ -209,11 +245,6 @@ esp_err_t steam_jingle_save(const uint8_t *notes, size_t size) {
   if (result == ESP_OK) result = nvs_commit(handle);
   nvs_close(handle);
   if (result == ESP_OK) {
-    jingle_t score = default_jingle;
-    if (size) {
-      memcpy(score.notes, notes, size);
-      score.length = size;
-    }
     xQueueOverwrite(saved_jingle, &score);
     jingle_custom = size != 0;
   }
@@ -228,27 +259,53 @@ esp_err_t steam_jingle_play(void) {
   return ESP_OK;
 }
 
+static esp_err_t play_note(unsigned pad, unsigned pitch, unsigned duration) {
+  if (!pitch || duration <= 20) return ESP_OK;
+  const unsigned semitones = pitch - 48;
+  const unsigned period = half_period_us[semitones % 12] >> (semitones / 12);
+  const unsigned cycles = (duration - 20) * 1000 / period / 2;
+  uint8_t command[] = {0x8f, 8, pad, period, period >> 8, period, period >> 8,
+                       cycles, cycles >> 8, 0};
+  return feature(command, sizeof(command));
+}
+
+static void play_score(const jingle_request_t *request) {
+  const TickType_t start = xTaskGetTickCount();
+  unsigned index[PAD_COUNT] = {0};
+  unsigned due[PAD_COUNT] = {0};
+  while (state == READY && link_generation == request->link) {
+    // Drain the next note onset across both tracks on one shared clock.
+    unsigned next = STEAM_JINGLE_MAX_MS + 1;
+    for (unsigned pad = 0; pad < PAD_COUNT; ++pad) {
+      const jingle_track_t *track = &request->score.tracks[pad];
+      if (index[pad] < track->length && due[pad] < next) next = due[pad];
+    }
+    const bool finished = next > STEAM_JINGLE_MAX_MS;
+    if (finished) next = due[LEFT_PAD] > due[RIGHT_PAD] ? due[LEFT_PAD] : due[RIGHT_PAD];
+    const TickType_t elapsed = xTaskGetTickCount() - start;
+    const TickType_t target = pdMS_TO_TICKS(next);
+    if (target > elapsed) vTaskDelay(target - elapsed);
+    if (finished || state != READY || link_generation != request->link) return;
+
+    for (unsigned pad = 0; pad < PAD_COUNT; ++pad) {
+      const jingle_track_t *track = &request->score.tracks[pad];
+      if (index[pad] >= track->length || due[pad] != next) continue;
+      const uint8_t *note = track->notes + index[pad];
+      const unsigned duration = read16(note + 1);
+      if (play_note(pad, note[0], duration) != ESP_OK) return;
+      due[pad] += duration;
+      index[pad] += 3;
+    }
+  }
+}
+
 static void play_jingles(void *unused) {
   (void)unused;
   jingle_request_t request;
   for (;;) {
     if (xQueueReceive(pending_jingle, &request, portMAX_DELAY) != pdTRUE) continue;
     jingle_playing = true;
-    for (unsigned i = 0; i < request.score.length; i += 3) {
-      if (state != READY || link_generation != request.link) break;
-      const unsigned pitch = request.score.notes[i];
-      const unsigned duration = read16(request.score.notes + i + 1);
-      if (pitch) {
-        const unsigned semitones = pitch - 48;
-        const unsigned period = half_period_us[semitones % 12] >> (semitones / 12);
-        const unsigned cycles = (duration - 20) * 1000 / period / 2;
-        uint8_t command[] = {0x8f, 8, 0, period, period >> 8, period, period >> 8,
-                             cycles, cycles >> 8, 0};
-        if (feature(command, sizeof(command)) != ESP_OK) break;
-      }
-      // Wake early for a new preview.
-      if (xQueuePeek(pending_jingle, &request, pdMS_TO_TICKS(duration)) == pdTRUE) break;
-    }
+    play_score(&request);
     jingle_playing = false;
   }
 }
