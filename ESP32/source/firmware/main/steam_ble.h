@@ -16,7 +16,7 @@ bool steam_jingle_custom(void);
 esp_err_t steam_jingle_set_autoplay(bool enabled);
 esp_err_t steam_jingle_save(const uint8_t *notes, size_t size);
 esp_err_t steam_jingle_play(void);
-esp_err_t steam_pair(void);
+esp_err_t steam_pair(const uint8_t *address);
 const char *steam_status(void);
 bool steam_read(uint8_t input[7]);
 esp_err_t steam_pulse(unsigned pad);

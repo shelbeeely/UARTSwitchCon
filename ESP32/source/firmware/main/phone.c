@@ -233,12 +233,15 @@ static esp_err_t steam_control(httpd_req_t *req) {
   uint8_t body[1 + STEAM_JINGLE_MAX_BYTES];
   if (!read_body(req, body, req->content_len)) return ESP_FAIL;
   const uint8_t command = body[0];
-  if ((command == 9) != (req->content_len > 1)) {
-    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid chime payload");
+  const size_t size = req->content_len;
+  if ((command == 0 && size != 1 && size != 7) ||
+      (command == 9 && size <= 1) ||
+      (command != 0 && command != 9 && size != 1)) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Steam Controller payload");
   }
   esp_err_t result = ESP_OK;
   switch (command) {
-    case 0: result = steam_pair(); break;
+    case 0: result = steam_pair(size == 7 ? body + 1 : NULL); break;
     case 1: result = steam_pulse(0); break;
     case 2: result = steam_pulse(1); break;
     case 3: steam_enable_rumble(true); break;

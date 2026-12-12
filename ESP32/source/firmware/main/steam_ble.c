@@ -8,7 +8,7 @@
 #include "freertos/task.h"
 #include "nvs.h"
 
-typedef enum { STARTING, IDLE, SCANNING, CONNECTING, CONFIGURING, READY, ERROR } steam_state_t;
+typedef enum { STARTING, IDLE, SCANNING, CONNECTING, CONFIGURING, READY, ERROR, NOT_FOUND } steam_state_t;
 static volatile steam_state_t state;
 static volatile bool forward_rumble;
 static volatile bool jingle_playing;
@@ -56,9 +56,11 @@ static uint16_t connection, service_start, service_end, input_handle, feature_ha
 static esp_bd_addr_t peer, remembered_peer;
 static portMUX_TYPE scan_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool peer_remembered;
+static bool manual_target, extend_manual_scan;
+static esp_bd_addr_t manual_peer;
 static volatile bool reconnect_scan;
 static QueueHandle_t paired_peers;
-static esp_err_t start_scan(bool reconnect);
+static esp_err_t start_scan(bool reconnect, const uint8_t *address);
 static QueueHandle_t frames;
 static uint8_t segments[8 * 18], next_segment;
 static uint32_t buttons;
@@ -394,7 +396,7 @@ static void reconnect_task(void *unused) {
         have_persisted = true;
       }
     } else {
-      start_scan(true);
+      start_scan(true, NULL);
     }
   }
 }
@@ -512,19 +514,27 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
     case ESP_GAP_BLE_SCAN_RESULT_EVT: {
       if (state != SCANNING) break;
       if (param->scan_rst.search_evt == ESP_GAP_SEARCH_INQ_CMPL_EVT) {
-        state = IDLE;
+        portENTER_CRITICAL(&scan_lock);
+        const bool extend = extend_manual_scan;
+        extend_manual_scan = false;
+        if (!extend) state = reconnect_scan ? IDLE : NOT_FOUND;
+        portEXIT_CRITICAL(&scan_lock);
+        if (extend && esp_ble_gap_start_scanning(20) != ESP_OK) state = ERROR;
         break;
       }
       if (param->scan_rst.search_evt != ESP_GAP_SEARCH_INQ_RES_EVT) break;
       uint8_t length;
       const uint8_t *name = esp_ble_resolve_adv_data(param->scan_rst.ble_adv,
                                                    ESP_BLE_AD_TYPE_NAME_CMPL, &length);
+      if (!name) {
+        name = esp_ble_resolve_adv_data(param->scan_rst.ble_adv, ESP_BLE_AD_TYPE_NAME_SHORT, &length);
+      }
       const bool steam_name = name &&
           ((length == 15 && !memcmp(name, "SteamController", 15)) ||
            (length == 16 && !memcmp(name, "Steam Controller", 16)));
       portENTER_CRITICAL(&scan_lock);
-      const bool match = reconnect_scan ?
-          !memcmp(remembered_peer, param->scan_rst.bda, sizeof(remembered_peer)) : steam_name;
+      const uint8_t *target = reconnect_scan ? remembered_peer : (manual_target ? manual_peer : NULL);
+      const bool match = target ? !memcmp(target, param->scan_rst.bda, sizeof(esp_bd_addr_t)) : steam_name;
       if (match) state = CONNECTING;
       portEXIT_CRITICAL(&scan_lock);
       if (!match) break;
@@ -578,20 +588,26 @@ void steam_init(void) {
   if (esp_ble_gattc_app_register(0) != ESP_OK) state = ERROR;
 }
 
-static esp_err_t start_scan(bool reconnect) {
+static esp_err_t start_scan(bool reconnect, const uint8_t *address) {
   portENTER_CRITICAL(&scan_lock);
-  if (!reconnect && state == SCANNING && reconnect_scan) {
-    // Allow the user to pair a new controller during a background scan.
+  if (!reconnect && state == SCANNING) {
+    // Apply the new target immediately, with a full pairing window after this scan.
+    manual_target = address != NULL;
+    if (address) memcpy(manual_peer, address, sizeof(manual_peer));
     reconnect_scan = false;
+    extend_manual_scan = true;
     portEXIT_CRITICAL(&scan_lock);
     return ESP_OK;
   }
-  if (client == ESP_GATT_IF_NONE || (state != IDLE && state != ERROR) ||
+  if (client == ESP_GATT_IF_NONE || (state != IDLE && state != ERROR && state != NOT_FOUND) ||
       (reconnect && !peer_remembered)) {
     portEXIT_CRITICAL(&scan_lock);
     return ESP_ERR_INVALID_STATE;
   }
   reconnect_scan = reconnect;
+  manual_target = address != NULL;
+  if (address) memcpy(manual_peer, address, sizeof(manual_peer));
+  extend_manual_scan = false;
   state = SCANNING;
   portEXIT_CRITICAL(&scan_lock);
 
@@ -608,12 +624,12 @@ static esp_err_t start_scan(bool reconnect) {
   return result;
 }
 
-esp_err_t steam_pair(void) {
-  return start_scan(false);
+esp_err_t steam_pair(const uint8_t *address) {
+  return start_scan(false, address);
 }
 
 const char *steam_status(void) {
-  static const char *const names[] = {"starting","idle","scanning","connecting","configuring","ready","error"};
+  static const char *const names[] = {"starting","idle","scanning","connecting","configuring","ready","error","not_found"};
   const steam_state_t current = state;
   return current == SCANNING && reconnect_scan ? "reconnecting" : names[current];
 }
