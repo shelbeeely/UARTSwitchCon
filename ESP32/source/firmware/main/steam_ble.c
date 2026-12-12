@@ -6,13 +6,59 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "nvs.h"
 
 typedef enum { STARTING, IDLE, SCANNING, CONNECTING, CONFIGURING, READY, ERROR } steam_state_t;
 static volatile steam_state_t state;
 static volatile bool forward_rumble;
+static volatile bool jingle_playing;
+static volatile uint32_t link_generation;
+static QueueHandle_t saved_jingle, pending_jingle;
+
+typedef struct {
+  uint16_t length;
+  uint8_t notes[STEAM_JINGLE_TRACK_BYTES];
+} jingle_track_t;
+
+enum { LEFT_PAD, RIGHT_PAD, PAD_COUNT };
+
+typedef struct {
+  jingle_track_t tracks[PAD_COUNT];
+} jingle_t;
+
+typedef struct {
+  uint32_t link;
+  jingle_t score;
+} jingle_request_t;
+
+// Dragonborn - Optimized Connection Chime, 112 BPM.
+// Each note stores its MIDI pitch and little-endian duration in milliseconds.
+static const jingle_t default_jingle = {.tracks = {
+  [LEFT_PAD] = {30, {
+      59, 12, 1,  59, 12, 1,  59, 47, 4,  66, 24, 2,
+      55, 12, 1,  55, 12, 1,  55, 47, 4,  57, 24, 2,
+      54, 47, 4,  59, 48, 4,
+  }},
+  [RIGHT_PAD] = {39, {
+      59, 12, 1,  61, 12, 1,  62, 47, 4,  59, 12, 1,
+      61, 12, 1,  62, 47, 4,  59, 12, 1,  61, 12, 1,
+      62, 24, 2,  64, 12, 1,  61, 11, 1,  62, 24, 2,
+      59, 48, 4,
+  }},
+}};
+static const uint16_t half_period_us[] = {
+  3822, 3608, 3405, 3214, 3034, 2863, 2703, 2551, 2408, 2273, 2145, 2025,
+};
+static volatile bool jingle_autoplay = true;
+static volatile bool jingle_custom;
 static esp_gatt_if_t client = ESP_GATT_IF_NONE;
 static uint16_t connection, service_start, service_end, input_handle, feature_handle;
-static esp_bd_addr_t peer;
+static esp_bd_addr_t peer, remembered_peer;
+static portMUX_TYPE scan_lock = portMUX_INITIALIZER_UNLOCKED;
+static bool peer_remembered;
+static volatile bool reconnect_scan;
+static QueueHandle_t paired_peers;
+static esp_err_t start_scan(bool reconnect);
 static QueueHandle_t frames;
 static uint8_t segments[8 * 18], next_segment;
 static uint32_t buttons;
@@ -125,8 +171,152 @@ static esp_err_t feature(uint8_t *packet, size_t length) {
       sizeof(report), report, ESP_GATT_WRITE_TYPE_RSP, ESP_GATT_AUTH_REQ_NO_MITM);
 }
 
+static bool valid_jingle(const uint8_t *notes, size_t size) {
+  if (!size || size > STEAM_JINGLE_TRACK_BYTES || size % 3) return false;
+  unsigned total = 0;
+  bool pitched = false;
+  for (size_t i = 0; i < size; i += 3) {
+    const unsigned pitch = notes[i];
+    const unsigned duration = read16(notes + i + 1);
+    if ((pitch && (pitch < 48 || pitch > 84)) || duration < 50 || duration > 4000) return false;
+    pitched |= pitch != 0;
+    total += duration;
+  }
+  return pitched && total <= STEAM_JINGLE_MAX_MS;
+}
+
+static bool decode_jingle(jingle_t *score, const uint8_t *notes, size_t size) {
+  if (!size || size > STEAM_JINGLE_MAX_BYTES) return false;
+  size_t left_size = size;
+  size_t right_size = 0;
+  if (notes[0] == 0xff) {
+    if (size < 3) return false;
+    left_size = read16(notes + 1);
+    notes += 3;
+    size -= 3;
+    if (left_size >= size) return false;
+    right_size = size - left_size;
+  }
+  if (!valid_jingle(notes, left_size) ||
+      (right_size && !valid_jingle(notes + left_size, right_size))) return false;
+
+  memset(score, 0, sizeof(*score));
+  score->tracks[LEFT_PAD].length = left_size;
+  memcpy(score->tracks[LEFT_PAD].notes, notes, left_size);
+  score->tracks[RIGHT_PAD].length = right_size;
+  memcpy(score->tracks[RIGHT_PAD].notes, notes + left_size, right_size);
+  return true;
+}
+
+static void load_jingle(void) {
+  jingle_t score = default_jingle;
+  nvs_handle handle;
+  if (nvs_open("steam_chime", NVS_READONLY, &handle) == ESP_OK) {
+    uint8_t autoplay;
+    if (nvs_get_u8(handle, "autoplay", &autoplay) == ESP_OK) jingle_autoplay = autoplay != 0;
+    uint8_t notes[STEAM_JINGLE_MAX_BYTES];
+    size_t size = sizeof(notes);
+    if (nvs_get_blob(handle, "score", notes, &size) == ESP_OK && decode_jingle(&score, notes, size)) {
+      jingle_custom = true;
+    }
+    nvs_close(handle);
+  }
+  xQueueOverwrite(saved_jingle, &score);
+}
+
+bool steam_jingle_autoplay(void) { return jingle_autoplay; }
+bool steam_jingle_custom(void) { return jingle_custom; }
+
+esp_err_t steam_jingle_set_autoplay(bool enabled) {
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
+  if (result != ESP_OK) return result;
+  result = nvs_set_u8(handle, "autoplay", enabled);
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  if (result == ESP_OK) jingle_autoplay = enabled;
+  return result;
+}
+
+esp_err_t steam_jingle_save(const uint8_t *notes, size_t size) {
+  if (!saved_jingle) return ESP_ERR_INVALID_STATE;
+  jingle_t score = default_jingle;
+  if (size && !decode_jingle(&score, notes, size)) return ESP_ERR_INVALID_ARG;
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
+  if (result != ESP_OK) return result;
+  result = size ? nvs_set_blob(handle, "score", notes, size) : nvs_erase_key(handle, "score");
+  if (!size && result == ESP_ERR_NVS_NOT_FOUND) result = ESP_OK;
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  if (result == ESP_OK) {
+    xQueueOverwrite(saved_jingle, &score);
+    jingle_custom = size != 0;
+  }
+  return result;
+}
+
+esp_err_t steam_jingle_play(void) {
+  if (state != READY || !pending_jingle) return ESP_ERR_INVALID_STATE;
+  jingle_request_t request = {.link = link_generation};
+  if (xQueuePeek(saved_jingle, &request.score, 0) != pdTRUE) return ESP_ERR_INVALID_STATE;
+  xQueueOverwrite(pending_jingle, &request);
+  return ESP_OK;
+}
+
+static esp_err_t play_note(unsigned pad, unsigned pitch, unsigned duration) {
+  if (!pitch || duration <= 20) return ESP_OK;
+  const unsigned semitones = pitch - 48;
+  const unsigned period = half_period_us[semitones % 12] >> (semitones / 12);
+  const unsigned cycles = (duration - 20) * 1000 / period / 2;
+  uint8_t command[] = {0x8f, 8, pad, period, period >> 8, period, period >> 8,
+                       cycles, cycles >> 8, 0};
+  return feature(command, sizeof(command));
+}
+
+static void play_score(const jingle_request_t *request) {
+  const TickType_t start = xTaskGetTickCount();
+  unsigned index[PAD_COUNT] = {0};
+  unsigned due[PAD_COUNT] = {0};
+  while (state == READY && link_generation == request->link) {
+    // Drain the next note onset across both tracks on one shared clock.
+    unsigned next = STEAM_JINGLE_MAX_MS + 1;
+    for (unsigned pad = 0; pad < PAD_COUNT; ++pad) {
+      const jingle_track_t *track = &request->score.tracks[pad];
+      if (index[pad] < track->length && due[pad] < next) next = due[pad];
+    }
+    const bool finished = next > STEAM_JINGLE_MAX_MS;
+    if (finished) next = due[LEFT_PAD] > due[RIGHT_PAD] ? due[LEFT_PAD] : due[RIGHT_PAD];
+    const TickType_t elapsed = xTaskGetTickCount() - start;
+    const TickType_t target = pdMS_TO_TICKS(next);
+    if (target > elapsed) vTaskDelay(target - elapsed);
+    if (finished || state != READY || link_generation != request->link) return;
+
+    for (unsigned pad = 0; pad < PAD_COUNT; ++pad) {
+      const jingle_track_t *track = &request->score.tracks[pad];
+      if (index[pad] >= track->length || due[pad] != next) continue;
+      const uint8_t *note = track->notes + index[pad];
+      const unsigned duration = read16(note + 1);
+      if (play_note(pad, note[0], duration) != ESP_OK) return;
+      due[pad] += duration;
+      index[pad] += 3;
+    }
+  }
+}
+
+static void play_jingles(void *unused) {
+  (void)unused;
+  jingle_request_t request;
+  for (;;) {
+    if (xQueueReceive(pending_jingle, &request, portMAX_DELAY) != pdTRUE) continue;
+    jingle_playing = true;
+    play_score(&request);
+    jingle_playing = false;
+  }
+}
+
 esp_err_t steam_pulse(unsigned pad) {
-  if (state != READY || pad > 1) return ESP_ERR_INVALID_STATE;
+  if (state != READY || pad > 1 || jingle_playing) return ESP_ERR_INVALID_STATE;
   // Valve pad command: 500 us on, 500 us off, 30 repeats, neutral gain.
   uint8_t command[] = {0x8f, 8, pad, 0xf4, 1, 0xf4, 1, 30, 0, 0};
   return feature(command, sizeof(command));
@@ -162,6 +352,7 @@ void steam_switch_rumble(const uint8_t *data, size_t size) {
 
 static void reset_link(steam_state_t next) {
   state = next;
+  ++link_generation;
   input_handle = feature_handle = service_start = service_end = 0;
   buttons = 0;
   lx = ly = px = py = rx = ry = 0;
@@ -172,6 +363,48 @@ static void reset_link(steam_state_t next) {
 static void reject_link(void) {
   reset_link(ERROR);
   esp_ble_gattc_close(client, connection);
+}
+
+static bool load_peer(esp_bd_addr_t address) {
+  nvs_handle handle;
+  if (nvs_open("steam_chime", NVS_READONLY, &handle) != ESP_OK) return false;
+  size_t size = sizeof(esp_bd_addr_t);
+  const esp_err_t result = nvs_get_blob(handle, "peer", address, &size);
+  nvs_close(handle);
+  return result == ESP_OK && size == sizeof(esp_bd_addr_t);
+}
+
+static bool save_peer(const esp_bd_addr_t address) {
+  nvs_handle handle;
+  if (nvs_open("steam_chime", NVS_READWRITE, &handle) != ESP_OK) return false;
+  esp_err_t result = nvs_set_blob(handle, "peer", address, sizeof(esp_bd_addr_t));
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  return result == ESP_OK;
+}
+
+static void reconnect_task(void *unused) {
+  (void)unused;
+  esp_bd_addr_t persisted, paired;
+  bool have_persisted = load_peer(persisted);
+  for (;;) {
+    if (xQueueReceive(paired_peers, paired, pdMS_TO_TICKS(2500)) == pdTRUE) {
+      if ((!have_persisted || memcmp(paired, persisted, sizeof(paired))) && save_peer(paired)) {
+        memcpy(persisted, paired, sizeof(persisted));
+        have_persisted = true;
+      }
+    } else {
+      start_scan(true);
+    }
+  }
+}
+
+static void remember_peer(void) {
+  portENTER_CRITICAL(&scan_lock);
+  memcpy(remembered_peer, peer, sizeof(remembered_peer));
+  peer_remembered = true;
+  portEXIT_CRITICAL(&scan_lock);
+  if (paired_peers) xQueueOverwrite(paired_peers, peer);
 }
 
 static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
@@ -247,8 +480,11 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
     }
     case ESP_GATTC_WRITE_CHAR_EVT:
       if (state == CONFIGURING) {
-        if (param->write.status == ESP_GATT_OK) state = READY;
-        else reject_link();
+        if (param->write.status == ESP_GATT_OK) {
+          remember_peer();
+          state = READY;
+          if (jingle_autoplay) steam_jingle_play();
+        } else reject_link();
       }
       break;
     case ESP_GATTC_NOTIFY_EVT:
@@ -268,7 +504,7 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
   switch (event) {
     case ESP_GAP_BLE_SCAN_PARAM_SET_COMPLETE_EVT:
       if (param->scan_param_cmpl.status != ESP_BT_STATUS_SUCCESS) state = ERROR;
-      else if (state == SCANNING && esp_ble_gap_start_scanning(20) != ESP_OK) state = ERROR;
+      else if (state == SCANNING && esp_ble_gap_start_scanning(reconnect_scan ? 5 : 20) != ESP_OK) state = ERROR;
       break;
     case ESP_GAP_BLE_SCAN_START_COMPLETE_EVT:
       if (param->scan_start_cmpl.status != ESP_BT_STATUS_SUCCESS) state = ERROR;
@@ -283,10 +519,15 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
       uint8_t length;
       const uint8_t *name = esp_ble_resolve_adv_data(param->scan_rst.ble_adv,
                                                    ESP_BLE_AD_TYPE_NAME_CMPL, &length);
-      if (!name || (length != 15 && length != 16) ||
-          (length == 15 && memcmp(name, "SteamController", 15)) ||
-          (length == 16 && memcmp(name, "Steam Controller", 16))) break;
-      state = CONNECTING;
+      const bool steam_name = name &&
+          ((length == 15 && !memcmp(name, "SteamController", 15)) ||
+           (length == 16 && !memcmp(name, "Steam Controller", 16)));
+      portENTER_CRITICAL(&scan_lock);
+      const bool match = reconnect_scan ?
+          !memcmp(remembered_peer, param->scan_rst.bda, sizeof(remembered_peer)) : steam_name;
+      if (match) state = CONNECTING;
+      portEXIT_CRITICAL(&scan_lock);
+      if (!match) break;
       memcpy(peer, param->scan_rst.bda, sizeof(peer));
       esp_ble_gap_stop_scanning();
       if (esp_ble_gattc_open(client, peer, param->scan_rst.ble_addr_type, true) != ESP_OK) state = ERROR;
@@ -309,6 +550,18 @@ void steam_init(void) {
     state = ERROR;
     return;
   }
+  saved_jingle = xQueueCreate(1, sizeof(jingle_t));
+  pending_jingle = xQueueCreate(1, sizeof(jingle_request_t));
+  if (saved_jingle && pending_jingle) {
+    load_jingle();
+    if (xTaskCreate(play_jingles, "steam_chime", 3072, NULL, 4, NULL) != pdPASS) {
+      vQueueDelete(pending_jingle);
+      pending_jingle = NULL;
+    }
+  } else if (pending_jingle) {
+    vQueueDelete(pending_jingle);
+    pending_jingle = NULL;
+  }
   uint8_t auth = ESP_LE_AUTH_BOND;
   uint8_t io = ESP_IO_CAP_NONE;
   uint8_t keys = ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK;
@@ -316,30 +569,53 @@ void steam_init(void) {
   esp_ble_gap_set_security_param(ESP_BLE_SM_IOCAP_MODE, &io, sizeof(io));
   esp_ble_gap_set_security_param(ESP_BLE_SM_SET_INIT_KEY, &keys, sizeof(keys));
   esp_ble_gap_set_security_param(ESP_BLE_SM_SET_RSP_KEY, &keys, sizeof(keys));
+  peer_remembered = load_peer(remembered_peer);
+  paired_peers = xQueueCreate(1, sizeof(esp_bd_addr_t));
+  if (paired_peers && xTaskCreate(reconnect_task, "steam_reconnect", 3072, NULL, 3, NULL) != pdPASS) {
+    vQueueDelete(paired_peers);
+    paired_peers = NULL;
+  }
   if (esp_ble_gattc_app_register(0) != ESP_OK) state = ERROR;
 }
 
-esp_err_t steam_pair(void) {
-  if (client == ESP_GATT_IF_NONE || (state != IDLE && state != ERROR)) {
+static esp_err_t start_scan(bool reconnect) {
+  portENTER_CRITICAL(&scan_lock);
+  if (!reconnect && state == SCANNING && reconnect_scan) {
+    // Allow the user to pair a new controller during a background scan.
+    reconnect_scan = false;
+    portEXIT_CRITICAL(&scan_lock);
+    return ESP_OK;
+  }
+  if (client == ESP_GATT_IF_NONE || (state != IDLE && state != ERROR) ||
+      (reconnect && !peer_remembered)) {
+    portEXIT_CRITICAL(&scan_lock);
     return ESP_ERR_INVALID_STATE;
   }
-  static esp_ble_scan_params_t scan = {
+  reconnect_scan = reconnect;
+  state = SCANNING;
+  portEXIT_CRITICAL(&scan_lock);
+
+  esp_ble_scan_params_t scan = {
     .scan_type = BLE_SCAN_TYPE_ACTIVE,
     .own_addr_type = BLE_ADDR_TYPE_PUBLIC,
     .scan_filter_policy = BLE_SCAN_FILTER_ALLOW_ALL,
-    .scan_interval = 0x70,
+    .scan_interval = reconnect ? 0x100 : 0x70,
     .scan_window = 0x32,
     .scan_duplicate = BLE_SCAN_DUPLICATE_DISABLE,
   };
-  state = SCANNING;
   esp_err_t result = esp_ble_gap_set_scan_params(&scan);
   if (result != ESP_OK) state = ERROR;
   return result;
 }
 
+esp_err_t steam_pair(void) {
+  return start_scan(false);
+}
+
 const char *steam_status(void) {
   static const char *const names[] = {"starting","idle","scanning","connecting","configuring","ready","error"};
-  return names[state];
+  const steam_state_t current = state;
+  return current == SCANNING && reconnect_scan ? "reconnecting" : names[current];
 }
 
 bool steam_read(uint8_t input[7]) {

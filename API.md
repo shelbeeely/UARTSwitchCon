@@ -20,7 +20,7 @@ the frame. The Switch and individual games provide their own feedback.
 | `GET /status` | JSON with LAN `ip`, mDNS `host`, saved-network flag `saved`, firmware `version`, live Switch connection `paired`, and sequence playback flag `sequence`, and Steam BLE connection state `steam` |
 | `POST /input` | Replace controller input with a state frame. Cancels any running sequence |
 | `POST /sequence` | Schedule timed frames on the PiShock |
-| `POST /steam` | Pair the 2015 Steam Controller, test either trackpad, or toggle rumble forwarding |
+| `POST /steam` | Pair the 2015 Steam Controller, test either trackpad, toggle rumble forwarding, or manage connection chimes |
 | `POST /pair` | Enter pairing, or disconnect the current Switch so it can pair again. Empty body |
 | `POST /wifi` | Save or forget a Wi-Fi network. The prior LAN connection may drop |
 | `POST /update` | Write an OTA-capable PiShock app image, verify it, and reboot into it |
@@ -51,7 +51,7 @@ Send `X-UARTSwitchCon: 1` with `/sequence`, `/pair`, `/steam`, `/wifi`, and `/up
   request is limited to 5120 bytes and 120 seconds. Begin with a brief neutral
   phase to give the Switch report loop time to start. Poll `/status` for
   playback state or send a neutral `/input` frame to stop.
-- **Steam Controller:** Send one byte. 0 scans for a controller in BLE pairing mode, 1 pulses the left pad, 2 pulses the right pad, 3 enables Switch rumble forwarding, and 4 disables it.
+- **Steam Controller.** Send one command byte. 0 scans for a controller in BLE pairing mode, 1 pulses the left pad, 2 pulses the right pad, 3 enables Switch rumble forwarding, and 4 disables it. Commands 5 and 6 preview the selected chime and restore the default. Commands 7 and 8 enable and disable playback on connection. Command 9 has a payload of up to 96 three-byte notes following the command byte. Each note contains a MIDI pitch (0 for rest, otherwise 48–84) and a little-endian duration (50–4000 ms). A mono payload plays on the left. For two pads, prefix the note data with byte 255 and a little-endian 16-bit left track byte count, then append the left track followed by the right track. Each track must have at least one pitched note, at most 96 notes, and a duration of at most 15 seconds. `/status` includes `steam_chime_auto` and `steam_chime_custom`.
 - **Wi-Fi:** SSID byte length, password byte length, then their UTF-8 bytes.
   The SSID is at most 32 bytes. A password is empty for an open network or
   8–63 bytes. Send `00 00` to forget the saved network.

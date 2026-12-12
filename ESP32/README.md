@@ -195,3 +195,23 @@ This approximation preserves which side is active.
 Protocol references: [SDL's 2015 BLE input decoder](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_steam.c),
 [Valve BLE GATT notes](https://gist.github.com/tiehichi/aa714f976fab5f608996dc2a27ba94b3),
 and [Linux Steam haptic command format](https://github.com/torvalds/linux/blob/master/drivers/hid/hid-steam.c).
+
+After the first successful pairing, the PiShock remembers the controller and
+reconnects when it advertises again in Valve BLE mode, including after a PiShock
+reboot. The Setup pairing button can still select another controller.
+
+#### Steam Controller connection chime
+
+After the Valve BLE link is ready, the PiShock defaults to playing
+**Dragonborn – Optimized Connection Chime** through both trackpads. The right
+pad plays Lead Horn and the left pad plays Low Strings. In **Setup →
+Steam Controller (2015) → Connection chime**, preview the current tune,
+import a replacement MusicXML file, turn playback on connection off, or restore
+the default. The PiShock retains imported notes and the playback setting across
+reboots. The stock power-on and shutdown sounds remain under Valve firmware control.
+
+Use an uncompressed partwise MusicXML file with one melody per part. A single
+part plays on the left. For two parts at a shared tempo, name them Left and
+Right to select the pads, or order the lead (right) first and accompaniment
+(left) second. Ties and rests are supported. Each part supports pitches C3–C6,
+50–4000 ms per note or rest, and up to 96 notes or rests within 15 seconds.
