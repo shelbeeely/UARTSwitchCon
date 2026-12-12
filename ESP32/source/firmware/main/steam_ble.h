@@ -10,7 +10,11 @@
 #define STEAM_JINGLE_MAX_BYTES (3 + 2 * STEAM_JINGLE_TRACK_BYTES)
 #define STEAM_JINGLE_MAX_MS 15000
 
+#define STEAM_MAP_SIZE 20
+
 void steam_init(void);
+esp_err_t steam_set_map(const uint8_t *map);
+uint32_t steam_map_status(uint8_t map[STEAM_MAP_SIZE]);
 bool steam_jingle_autoplay(void);
 bool steam_jingle_custom(void);
 esp_err_t steam_jingle_set_autoplay(bool enabled);

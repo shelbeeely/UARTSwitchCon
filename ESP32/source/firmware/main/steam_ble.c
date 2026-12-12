@@ -67,7 +67,7 @@ static QueueHandle_t paired_peers;
 static esp_err_t start_scan(bool reconnect, const uint8_t *address);
 static QueueHandle_t frames;
 static uint8_t segments[8 * 18], next_segment;
-static uint32_t buttons;
+static volatile uint32_t buttons;
 static int16_t lx, ly, px, py, rx, ry;
 
 static const esp_bt_uuid_t valve_service = {
@@ -86,22 +86,72 @@ static uint8_t axis(int16_t value, bool invert) {
   return invert ? 255 - normalized : normalized;
 }
 
+// Input indices 0–18 are their report bits. Index 19 is the stick click (bit 22).
+static const uint8_t default_map[STEAM_MAP_SIZE] = {
+  8,7,6,5,1,2,4,3,16,17,18,15,9,13,10,0,0,19,12,11
+};
+static uint8_t button_map[STEAM_MAP_SIZE];
+static portMUX_TYPE map_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static bool valid_map(const uint8_t *map) {
+  for (unsigned i = 0; i < STEAM_MAP_SIZE; ++i) {
+    if (map[i] > 19 || (map[i] == 19 && i != 17)) return false;
+  }
+  return true;
+}
+
+static void load_map(void) {
+  memcpy(button_map, default_map, sizeof(button_map));
+  nvs_handle handle;
+  if (nvs_open("steam_chime", NVS_READONLY, &handle) != ESP_OK) return;
+  uint8_t map[STEAM_MAP_SIZE];
+  size_t size = sizeof(map);
+  if (nvs_get_blob(handle, "button_map", map, &size) == ESP_OK &&
+      size == sizeof(map) && valid_map(map)) memcpy(button_map, map, sizeof(map));
+  nvs_close(handle);
+}
+
+esp_err_t steam_set_map(const uint8_t *map) {
+  if (!map) map = default_map;
+  if (!valid_map(map)) return ESP_ERR_INVALID_ARG;
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
+  if (result != ESP_OK) return result;
+  result = nvs_set_blob(handle, "button_map", map, STEAM_MAP_SIZE);
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  if (result == ESP_OK) {
+    portENTER_CRITICAL(&map_lock);
+    memcpy(button_map, map, sizeof(button_map));
+    portEXIT_CRITICAL(&map_lock);
+  }
+  return result;
+}
+
+uint32_t steam_map_status(uint8_t map[STEAM_MAP_SIZE]) {
+  if (map) {
+    portENTER_CRITICAL(&map_lock);
+    memcpy(map, button_map, sizeof(button_map));
+    portEXIT_CRITICAL(&map_lock);
+  }
+  const uint32_t raw = buttons;
+  return state == READY ? (raw & 0x7ffff) | ((raw & 0x400000) >> 3) : 0;
+}
+
 static void emit_frame(void) {
-  // Preserve the physical letter labels on the two controllers.
-  static const uint8_t masks[8] = {128,64,32,16,1,2,8,4};
+  uint8_t map[STEAM_MAP_SIZE];
+  const uint32_t pressed = steam_map_status(map);
+  uint32_t mapped = 0;
+  for (unsigned i = 0; i < STEAM_MAP_SIZE; ++i) {
+    if (pressed & (1U << i)) mapped |= 1U << map[i];
+  }
   uint8_t frame[7];
   memcpy(frame, neutral, sizeof(frame));
-  for (unsigned bit = 0; bit < 8; ++bit) {
-    if (buttons & (1U << bit)) frame[1] |= masks[bit];
-  }
-  if (buttons & 0x1000) frame[0] |= 1;
-  if (buttons & 0x4000) frame[0] |= 2;
-  if (buttons & 0x400000) frame[0] |= 4;
-  if (buttons & 0x40000) frame[0] |= 8;
-  if (buttons & 0x2000) frame[0] |= 16;
-  int x = !!(buttons & 0x200) - !!(buttons & 0x400);
-  int y = !!(buttons & 0x800) - !!(buttons & 0x100);
-  if (!(buttons & 0xf00) && (buttons & 0x20000)) {
+  frame[1] = mapped >> 1;
+  frame[0] = (mapped >> 9) & 0x3f;
+  int x = !!(mapped & (1U << 17)) - !!(mapped & (1U << 18));
+  int y = !!(mapped & (1U << 16)) - !!(mapped & (1U << 15));
+  if (!(mapped & (15U << 15)) && (mapped & (1U << 19))) {
     x = (px > 9000) - (px < -9000);
     y = (py < -9000) - (py > 9000);
   }
@@ -578,6 +628,7 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
 }
 
 void steam_init(void) {
+  load_map();
   frames = xQueueCreate(1, sizeof(neutral));
   if (!frames || esp_ble_gap_register_callback(gap_event) != ESP_OK ||
       esp_ble_gattc_register_callback(gatt_event) != ESP_OK) {

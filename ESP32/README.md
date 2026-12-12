@@ -183,7 +183,7 @@ recovery installation uses the four OTA migration files listed above.
 
 This experimental feature uses the 2015 Steam Controller with Valve's BLE
 firmware. Turn it off, then hold **Y** and press **Steam** to enter BLE pairing.
-Open **Setup → Steam Controller (2015) → Pair Steam Controller**. After
+Open **Steam Controller → Pair Steam Controller**. After
 pairing the Switch separately, the PiShock bridges controls directly.
 
 The stick maps to the left stick. The right trackpad maps to the right stick
@@ -198,14 +198,15 @@ and [Linux Steam haptic command format](https://github.com/torvalds/linux/blob/m
 
 After the first successful pairing, the PiShock remembers the controller and
 reconnects when it advertises again in Valve BLE mode, including after a PiShock
-reboot. The Setup pairing button can still select another controller.
+reboot. The pairing button can still select another controller.
+
+Use **Steam Controller → Button mapping** to remap digital inputs, including both rear paddles. Saved bindings apply on the PiShock after reboot.
 
 #### Steam Controller connection chime
 
 After the Valve BLE link is ready, the PiShock defaults to playing
 **Dragonborn – Optimized Connection Chime** through both trackpads. The right
-pad plays Lead Horn and the left pad plays Low Strings. In **Setup →
-Steam Controller (2015) → Connection chime**, preview the current tune,
+pad plays Lead Horn and the left pad plays Low Strings. In **Steam Controller → Haptics and connection chime**, preview the current tune,
 import a replacement MusicXML file, turn playback on connection off, or restore
 the default. The PiShock retains imported notes and the playback setting across
 reboots. The stock power-on and shutdown sounds remain under Valve firmware control.

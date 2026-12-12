@@ -19,7 +19,12 @@
   .input-monitor { display: grid; gap: .35rem; margin: 0; font-variant-numeric: tabular-nums }
   .input-monitor div { display: flex; justify-content: space-between; gap: .65rem }
   .input-monitor dd { margin: 0; text-align: right; overflow-wrap: anywhere }
-  .views { display: grid; grid-template-columns: repeat(3, 1fr); gap: .3rem; margin-bottom: .65rem }
+  .steam-map { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .45rem; margin-bottom: .75rem }
+  .steam-map label { margin: 0 }
+  .steam-map select { width: 100% }
+  .steam-map .pressed { font-weight: 700; outline: 2px solid currentColor; border-radius: .3rem }
+  @media (max-width: 370px) { .views { grid-template-columns: repeat(2, 1fr) !important } }
+  .views { display: grid; grid-template-columns: repeat(4, 1fr); gap: .3rem; margin-bottom: .65rem }
   button, select, textarea, input { font: inherit }
   button { min-height: 2.75rem; font-weight: 650; color: inherit; background: #292a34;
     border: 1px solid #575965; border-radius: .65rem; padding: .35rem .6rem }
@@ -100,6 +105,7 @@
 <nav class="views" aria-label="Controller views">
   <button type="button" data-view="play" aria-pressed="true">Controller</button>
   <button type="button" data-view="macros" aria-pressed="false">Cheats</button>
+  <button type="button" data-view="steam" aria-pressed="false">Steam Controller</button>
   <button type="button" data-view="setup" aria-pressed="false">Setup</button>
 </nav>
 <section id="play" class="view" aria-label="Switch controller">
@@ -225,14 +231,27 @@ If the console asks, press and hold L + R below.</p>
   <button data-face="48">L + R</button>
 </div>
 </details>
+
 <details>
-<summary id="steam-summary">Steam Controller (2015)</summary>
+<summary>Firmware updates</summary>
+<p id="update-status" role="status">Connect the PiShock and phone to home Wi-Fi to check GitHub.</p>
+<div class="row">
+  <button id="check-update">Check for updates</button>
+  <button id="install-update" disabled>Install update</button>
+</div>
+<label>Or choose an OTA firmware file<input id="update-file" type="file" accept=".bin"></label>
+</details>
+</section>
+<section id="steam" class="view panel" aria-label="Steam Controller (2015)" hidden>
+<h2>Steam Controller (2015)</h2>
+<details open>
+<summary>Pairing and diagnostics</summary>
 <p>With Valve BLE firmware installed, turn the controller off, then hold Y and press Steam to pair.</p>
 <label>Bluetooth address (optional)
   <input id="steam-address" type="text" placeholder="XX:XX:XX:XX:XX:XX" maxlength="17"
          autocomplete="off" spellcheck="false">
 </label>
-<p id="steam-status" role="status">Open Setup to check the Steam Controller link.</p>
+<p id="steam-status" role="status">Checking the Steam Controller link…</p>
 <div id="steam-diagnostics" hidden>
   <progress id="steam-progress" max="4" value="0" aria-label="Steam Controller pairing progress"></progress>
   <p id="steam-scan-detail"></p>
@@ -240,6 +259,42 @@ If the console asks, press and hold L + R below.</p>
 </div>
 <div class="row">
   <button type="button" id="steam-pair">Pair Steam Controller</button>
+</div>
+</details>
+<details id="steam-mapping">
+<summary>Button mapping</summary>
+<p>Choose a Switch button for each Steam Controller input. Hold a button on the controller to highlight it here.</p>
+<form id="steam-map-form">
+  <div class="steam-map" id="steam-map-fields"></div>
+  <div class="row">
+    <button type="submit" id="steam-map-save" disabled>Save mapping</button>
+    <button type="button" id="steam-map-reset" disabled>Restore defaults</button>
+  </div>
+</form>
+<p id="steam-map-status" role="status"></p>
+</details>
+<details>
+<summary>Macro triggers</summary>
+<p>Choose one paddle or a combination of inputs. Hold the selected inputs together and release before triggering it again.</p>
+<form id="steam-macro-form">
+  <label>Macro slot <select id="steam-macro-slot"></select></label>
+  <p id="steam-macro-current"></p>
+  <fieldset>
+    <legend>Trigger buttons</legend>
+    <div class="steam-map" id="steam-macro-buttons"></div>
+  </fieldset>
+  <label>Button sequence <textarea id="steam-macro-sequence" required placeholder="L R A DOWN"></textarea></label>
+  <div class="row">
+    <button type="button" id="steam-macro-copy">Use selected cheat</button>
+    <button type="submit" id="steam-macro-save" disabled>Save macro</button>
+    <button type="button" id="steam-macro-remove" disabled>Remove binding</button>
+  </div>
+</form>
+<p id="steam-macro-status" role="status"></p>
+</details>
+<details>
+<summary>Haptics and connection chime</summary>
+<div class="row">
   <button type="button" id="steam-left" disabled>Test left haptic</button>
   <button type="button" id="steam-right" disabled>Test right haptic</button>
 </div>
@@ -253,17 +308,7 @@ If the console asks, press and hold L + R below.</p>
   <button id="chime-default" type="button" disabled>Restore default</button>
 </div>
 <p id="chime-status" role="status"></p>
-</details>
-<details>
-<summary>Firmware updates</summary>
-<p id="update-status" role="status">Connect the PiShock and phone to home Wi-Fi to check GitHub.</p>
-<div class="row">
-  <button id="check-update">Check for updates</button>
-  <button id="install-update" disabled>Install update</button>
-</div>
-<label>Or choose an OTA firmware file<input id="update-file" type="file" accept=".bin"></label>
-</details>
-</section>
+</details></section>
 </main>
 <script>
 const held = new Map();
@@ -988,6 +1033,161 @@ function showSteamDiagnostics(data) {
   if (steamIssue.textContent !== issue) steamIssue.textContent = issue;
 }
 
+const steamInputNames = [
+  'Right trigger', 'Left trigger', 'Right bumper', 'Left bumper',
+  'Y', 'B', 'X', 'A', 'D-pad down', 'D-pad right', 'D-pad left', 'D-pad up',
+  'Back', 'Steam', 'Start', 'Left rear paddle', 'Right rear paddle',
+  'Left trackpad click', 'Right trackpad click', 'Stick click'
+];
+const switchOutputNames = [
+  'Unassigned', 'Y', 'B', 'A', 'X', 'L', 'R', 'ZL', 'ZR', '−', '+',
+  'L3', 'R3', 'Home', 'Capture', 'D-pad up', 'D-pad down', 'D-pad right',
+  'D-pad left', 'D-pad by trackpad position'
+];
+const steamMapForm = document.querySelector('#steam-map-form');
+const steamMapSave = document.querySelector('#steam-map-save');
+const steamMapReset = document.querySelector('#steam-map-reset');
+const steamMapStatus = document.querySelector('#steam-map-status');
+const steamMapFields = steamInputNames.map((name, index) => {
+  const label = document.createElement('label');
+  label.append(name);
+  const select = document.createElement('select');
+  select.disabled = true;
+  switchOutputNames.slice(0, index === 17 ? 20 : 19).forEach((output, value) => {
+    select.add(new Option(output, value));
+  });
+  label.append(select);
+  document.querySelector('#steam-map-fields').append(label);
+  return select;
+});
+let mapDirty = false;
+let mapBusy = false;
+let mapAvailable = false;
+
+function showSteamMap(data) {
+  mapAvailable = /^[0-9a-f]{40}$/.test(data.steam_map ?? '');
+  steamMapFields.forEach((field, index) => {
+    field.disabled = !mapAvailable || mapBusy;
+    field.parentElement.classList.toggle('pressed', Boolean(data.steam_pressed & (1 << index)));
+    if (mapAvailable && !mapDirty && !mapBusy) {
+      field.value = Number.parseInt(data.steam_map.slice(2 * index, 2 * index + 2), 16);
+    }
+  });
+  steamMapSave.disabled = !mapAvailable || !mapDirty || mapBusy;
+  steamMapReset.disabled = !mapAvailable || mapBusy;
+}
+
+steamMapForm.addEventListener('change', () => {
+  mapDirty = true;
+  steamMapSave.disabled = false;
+  steamMapStatus.textContent = 'Unsaved changes';
+});
+
+async function saveSteamMap(command) {
+  if (mapBusy || !mapAvailable) return;
+  const body = command === 10 ? [command, ...steamMapFields.map(field => Number(field.value))] : [command];
+  mapBusy = true;
+  steamMapFields.forEach(field => { field.disabled = true; });
+  steamMapSave.disabled = steamMapReset.disabled = true;
+  try {
+    await manage('/steam', new Uint8Array(body));
+    mapDirty = false;
+    steamMapStatus.textContent = command === 10 ? 'Mapping saved on the PiShock.' : 'Default mapping restored.';
+  } catch (error) {
+    steamMapStatus.textContent = error.message;
+  } finally {
+    mapBusy = false;
+    await updateSettings();
+  }
+}
+steamMapForm.addEventListener('submit', event => {
+  event.preventDefault();
+  saveSteamMap(10);
+});
+steamMapReset.addEventListener('click', () => saveSteamMap(11));
+
+const macroForm = document.querySelector('#steam-macro-form');
+const macroSlot = document.querySelector('#steam-macro-slot');
+const macroSequence = document.querySelector('#steam-macro-sequence');
+const macroSave = document.querySelector('#steam-macro-save');
+const macroRemove = document.querySelector('#steam-macro-remove');
+const macroStatus = document.querySelector('#steam-macro-status');
+const macroCurrent = document.querySelector('#steam-macro-current');
+let deviceChords = [];
+let macroBusy = false;
+for (let slot = 0; slot < 4; slot++) macroSlot.add(new Option(`Slot ${slot + 1}`, slot));
+const macroButtons = steamInputNames.map((name, index) => {
+  const label = document.createElement('label');
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.value = 1 << index;
+  label.append(checkbox, name);
+  document.querySelector('#steam-macro-buttons').append(label);
+  return checkbox;
+});
+
+function showSteamMacros() {
+  const chord = deviceChords[Number(macroSlot.value)] || 0;
+  const current = chord ? steamInputNames.filter((_, index) => chord & (1 << index)).join(' + ') : 'No trigger saved';
+  macroCurrent.textContent = current;
+  macroSave.disabled = deviceChords.length !== 4 || macroBusy;
+  macroRemove.disabled = !chord || macroBusy;
+}
+macroSlot.addEventListener('change', () => {
+  const chord = deviceChords[Number(macroSlot.value)] || 0;
+  macroButtons.forEach(checkbox => { checkbox.checked = Boolean(chord & Number(checkbox.value)); });
+  macroSequence.value = '';
+  showSteamMacros();
+});
+function selectedCheat() {
+  const [group, row] = cheatList.value.split(':');
+  return ({preset: builtInCheats, group: cheatGroups, saved: cheats})[group]?.[Number(row)];
+}
+let copiedCheat;
+document.querySelector('#steam-macro-copy').addEventListener('click', () => {
+  copiedCheat = selectedCheat();
+  if (copiedCheat) {
+    macroSequence.value = copiedCheat.sequence || copiedCheat.name;
+    macroStatus.textContent = `Selected ${copiedCheat.name}.`;
+  } else {
+    macroStatus.textContent = 'Choose a sequence in the Cheats tab first.';
+  }
+});
+macroSequence.addEventListener('input', () => { copiedCheat = undefined; });
+macroSlot.addEventListener('change', () => { copiedCheat = undefined; });
+
+async function submitSteamMacro(remove) {
+  if (macroBusy || deviceChords.length !== 4) return;
+  const slot = Number(macroSlot.value);
+  const chord = macroButtons.reduce((mask, checkbox) => checkbox.checked ? mask | Number(checkbox.value) : mask, 0);
+  try {
+    let body = new Uint8Array([13, slot]);
+    if (!remove) {
+      if (!chord) throw new Error('Select a paddle or button combination.');
+      const cheat = copiedCheat || parseCheats(macroSequence.value.trim(), 1)[0];
+      const speed = document.querySelector('#cheat-speed').value;
+      const [press, gap] = {fast: [75, 40], normal: [100, 90], slow: [140, 120]}[speed];
+      const phases = encodeSequence(cheat.steps, press, gap);
+      if (phases.length > 1000) throw new Error('Use a shorter sequence for an on-device macro.');
+      body = new Uint8Array([12, slot, chord & 255, (chord >> 8) & 255, chord >> 16, ...phases]);
+    }
+    macroBusy = true;
+    showSteamMacros();
+    await manage('/steam', body);
+    macroStatus.textContent = remove ? 'Macro binding removed.' : 'Macro binding saved on the PiShock.';
+  } catch (error) {
+    macroStatus.textContent = error.message;
+  } finally {
+    macroBusy = false;
+    await updateSettings();
+  }
+}
+macroForm.addEventListener('submit', event => {
+  event.preventDefault();
+  submitSteamMacro(false);
+});
+macroRemove.addEventListener('click', () => submitSteamMacro(true));
+
 async function steamCommand(command) {
   try {
     const body = [command];
@@ -1130,6 +1330,9 @@ async function updateSettings() {
     const data = await response.json();
     showSteam(data.steam, data.steam_step);
     showSteamDiagnostics(data);
+    showSteamMap(data);
+    deviceChords = Array.isArray(data.steam_macros) ? data.steam_macros : [];
+    showSteamMacros();
     steamRumble.checked = Boolean(data.steam_rumble);
     chimeAuto.checked = Boolean(data.steam_chime_auto);
     chimePreview.disabled = data.steam !== 'ready';
@@ -1218,13 +1421,13 @@ pair.addEventListener('click', async () => {
 const setupActive = () => settings.open && !document.querySelector('#setup').hidden;
 settings.addEventListener('toggle', () => { if (setupActive()) updateSettings(); });
 quickPair.addEventListener('click', () => pair.click());
-const steamPanel = document.querySelector('#steam-summary').parentElement;
+const steamPanel = document.querySelector('#steam');
 let statusPollTicks = 0;
 let statusPollPending = false;
 setInterval(async () => {
   statusPollTicks = (statusPollTicks + 1) % 4;
   if (document.hidden || updatingFirmware || statusPollPending ||
-      (!(settings.open && steamPanel.open) && statusPollTicks !== 0)) return;
+      (steamPanel.hidden && statusPollTicks !== 0)) return;
   statusPollPending = true;
   try {
     await updateSettings();
@@ -1242,7 +1445,7 @@ for (const button of viewButtons) {
     releaseAll();
     for (const panel of views) panel.hidden = panel.id !== target;
     for (const tab of viewButtons) tab.setAttribute('aria-pressed', tab === button);
-    if (setupActive()) updateSettings();
+    if (setupActive() || target === 'steam') updateSettings();
   });
 }
 

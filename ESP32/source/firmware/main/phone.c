@@ -13,6 +13,7 @@
 #include "freertos/timers.h"
 #include "freertos/task.h"
 #include "mdns.h"
+#include "nvs.h"
 #include "steam_ble.h"
 #include "tcpip_adapter.h"
 
@@ -23,7 +24,15 @@ static QueueHandle_t input_queue;
 static SemaphoreHandle_t input_lock;
 
 // Packed phase: shared buttons, face buttons, D-pad, duration LE16 in ms.
-enum { PHASE_SIZE = 5, MAX_SEQUENCE_BYTES = 5120 };
+enum { PHASE_SIZE = 5, MAX_SEQUENCE_BYTES = 5120, MACRO_SLOTS = 4, MACRO_BYTES = 1000 };
+typedef struct {
+  uint8_t *phases;
+  size_t size;
+  uint32_t chord;
+} steam_macro_t;
+static steam_macro_t macros[MACRO_SLOTS];
+static unsigned latched_macros;
+static bool steam_sequence;
 static uint8_t *sequence;
 static size_t sequence_size;
 static size_t next_phase;
@@ -33,10 +42,80 @@ static TickType_t phase_duration;
 static void clear_sequence(void) {
   free(sequence);
   sequence = NULL;
+  steam_sequence = false;
 }
 
 static unsigned phase_ms(const uint8_t *phase) {
   return phase[3] | ((unsigned)phase[4] << 8);
+}
+
+static bool valid_phases(const uint8_t *phases, size_t size) {
+  if (!size || size > MAX_SEQUENCE_BYTES || size % PHASE_SIZE) return false;
+  unsigned total = 0;
+  for (size_t offset = 0; offset < size; offset += PHASE_SIZE) {
+    const uint8_t *phase = phases + offset;
+    const unsigned ms = phase_ms(phase);
+    total += ms;
+    if (phase[2] > 8 || ms < 35 || ms > 5000 || total > 120000) return false;
+  }
+  return true;
+}
+
+static void activate_sequence(uint8_t *phases, size_t size, bool from_steam) {
+  clear_sequence();
+  xQueueReset(input_queue);
+  sequence = phases;
+  sequence_size = size;
+  next_phase = 0;
+  phase_duration = 0;
+  steam_sequence = from_steam;
+}
+
+static bool decode_macro(steam_macro_t *macro, const uint8_t *body, size_t size) {
+  if (size <= 3 || size > 3 + MACRO_BYTES || (body[2] & 0xf0)) return false;
+  const uint32_t chord = body[0] | ((uint32_t)body[1] << 8) | ((uint32_t)body[2] << 16);
+  if (!chord || !valid_phases(body + 3, size - 3)) return false;
+  uint8_t *phases = malloc(size - 3);
+  if (!phases) return false;
+  memcpy(phases, body + 3, size - 3);
+  *macro = (steam_macro_t){.phases = phases, .size = size - 3, .chord = chord};
+  return true;
+}
+
+static void load_macros(void) {
+  nvs_handle handle;
+  if (nvs_open("steam_macros", NVS_READONLY, &handle) != ESP_OK) return;
+  for (unsigned slot = 0; slot < MACRO_SLOTS; ++slot) {
+    char key[] = {'0' + slot, 0};
+    uint8_t data[3 + MACRO_BYTES];
+    size_t size = sizeof(data);
+    if (nvs_get_blob(handle, key, data, &size) == ESP_OK) decode_macro(&macros[slot], data, size);
+  }
+  nvs_close(handle);
+}
+
+static esp_err_t save_macro(unsigned slot, const uint8_t *body, size_t size) {
+  steam_macro_t replacement = {0};
+  if (slot >= MACRO_SLOTS || (size && !decode_macro(&replacement, body, size))) return ESP_ERR_INVALID_ARG;
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_macros", NVS_READWRITE, &handle);
+  if (result == ESP_OK) {
+    const char key[] = {'0' + slot, 0};
+    result = size ? nvs_set_blob(handle, key, body, size) : nvs_erase_key(handle, key);
+    if (!size && result == ESP_ERR_NVS_NOT_FOUND) result = ESP_OK;
+    if (result == ESP_OK) result = nvs_commit(handle);
+    nvs_close(handle);
+  }
+  if (result != ESP_OK) {
+    free(replacement.phases);
+    return result;
+  }
+  xSemaphoreTake(input_lock, portMAX_DELAY);
+  free(macros[slot].phases);
+  macros[slot] = replacement;
+  latched_macros |= 1U << slot;
+  xSemaphoreGive(input_lock);
+  return ESP_OK;
 }
 
 static TimerHandle_t reconnect_timer;
@@ -121,27 +200,16 @@ static esp_err_t start_sequence(httpd_req_t *req) {
     free(phases);
     return ESP_FAIL;
   }
-  unsigned total = 0;
-  for (size_t offset = 0; offset < size; offset += PHASE_SIZE) {
-    const uint8_t *phase = phases + offset;
-    const unsigned ms = phase_ms(phase);
-    total += ms;
-    if (phase[2] > 8 || ms < 35 || ms > 5000 || total > 120000) {
-      free(phases);
-      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid or too long sequence");
-    }
+  if (!valid_phases(phases, size)) {
+    free(phases);
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid or too long sequence");
   }
   if (!phone_switch_connected()) {
     free(phases);
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Pair the Switch before playing a sequence");
   }
   xSemaphoreTake(input_lock, portMAX_DELAY);
-  clear_sequence();
-  xQueueReset(input_queue);
-  sequence = phases;
-  sequence_size = size;
-  next_phase = 0;
-  phase_duration = 0;
+  activate_sequence(phases, size, false);
   xSemaphoreGive(input_lock);
   return httpd_resp_send(req, "", 0);
 }
@@ -153,6 +221,24 @@ bool phone_read(uint8_t input[7]) {
   bool received = false;
   static TickType_t last_manual;
   static bool manual_seen;
+  const TickType_t now = xTaskGetTickCount();
+  const bool manual = uxQueueMessagesWaiting(input_queue) ||
+      (manual_seen && now - last_manual < pdMS_TO_TICKS(350));
+  const uint32_t pressed = steam_map_status(NULL);
+  unsigned held_macros = 0;
+  for (unsigned slot = 0; slot < MACRO_SLOTS; ++slot) {
+    const steam_macro_t *macro = &macros[slot];
+    const unsigned bit = 1U << slot;
+    if (!macro->chord || (pressed & macro->chord) != macro->chord) continue;
+    held_macros |= bit;
+    if (sequence || manual || (latched_macros & bit) || !phone_switch_connected()) continue;
+    uint8_t *phases = malloc(macro->size);
+    if (phases) {
+      memcpy(phases, macro->phases, macro->size);
+      activate_sequence(phases, macro->size, true);
+    }
+  }
+  latched_macros = held_macros;
   if (!sequence) {
     received = xQueueReceive(input_queue, input, 0) == pdTRUE;
     const TickType_t now = xTaskGetTickCount();
@@ -160,11 +246,17 @@ bool phone_read(uint8_t input[7]) {
       last_manual = now;
       manual_seen = true;
     } else if (!manual_seen || now - last_manual >= pdMS_TO_TICKS(350)) {
-      received = steam_read(input);
+      if (held_macros) {
+        memcpy(input, neutral, sizeof(neutral));
+        received = true;
+      } else {
+        received = steam_read(input);
+      }
     }
   } else {
     const TickType_t now = xTaskGetTickCount();
-    const bool switch_connected = phone_switch_connected();
+    const bool switch_connected = phone_switch_connected() &&
+        (!steam_sequence || !strcmp(steam_status(), "ready"));
     if (!switch_connected || now - phase_started >= phase_duration) {
       memcpy(input, neutral, sizeof(neutral));
       if (!switch_connected || next_phase == sequence_size) {
@@ -227,16 +319,19 @@ static esp_err_t api_info(httpd_req_t *req) {
 }
 
 static esp_err_t steam_control(httpd_req_t *req) {
-  if (!management_request(req) || req->content_len < 1 || req->content_len > 1 + STEAM_JINGLE_MAX_BYTES) {
+  if (!management_request(req) || req->content_len < 1 || req->content_len > 5 + MACRO_BYTES) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Steam Controller request");
   }
-  uint8_t body[1 + STEAM_JINGLE_MAX_BYTES];
+  uint8_t body[5 + MACRO_BYTES];
   if (!read_body(req, body, req->content_len)) return ESP_FAIL;
   const uint8_t command = body[0];
   const size_t size = req->content_len;
   if ((command == 0 && size != 1 && size != 7) ||
-      (command == 9 && size <= 1) ||
-      (command != 0 && command != 9 && size != 1)) {
+      (command == 9 && (size <= 1 || size > 1 + STEAM_JINGLE_MAX_BYTES)) ||
+      (command == 10 && size != 1 + STEAM_MAP_SIZE) ||
+      (command == 12 && size <= 5) ||
+      (command == 13 && size != 2) ||
+      (command != 0 && command != 9 && command != 10 && command != 12 && command != 13 && size != 1)) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Steam Controller payload");
   }
   esp_err_t result = ESP_OK;
@@ -251,6 +346,10 @@ static esp_err_t steam_control(httpd_req_t *req) {
     case 7: result = steam_jingle_set_autoplay(true); break;
     case 8: result = steam_jingle_set_autoplay(false); break;
     case 9: result = steam_jingle_save(body + 1, req->content_len - 1); break;
+    case 10: result = steam_set_map(body + 1); break;
+    case 11: result = steam_set_map(NULL); break;
+    case 12: result = save_macro(body[1], body + 2, size - 2); break;
+    case 13: result = save_macro(body[1], NULL, 0); break;
     default: result = ESP_ERR_INVALID_ARG; break;
   }
   if (result != ESP_OK) {
@@ -273,18 +372,29 @@ static esp_err_t network_status(httpd_req_t *req) {
       config.sta.ssid[0];
   xSemaphoreTake(input_lock, portMAX_DELAY);
   bool sequence_active = sequence != NULL;
+  unsigned chords[MACRO_SLOTS];
+  for (unsigned i = 0; i < MACRO_SLOTS; ++i) chords[i] = macros[i].chord;
   xSemaphoreGive(input_lock);
   const steam_diagnostics_t steam = steam_diagnostics();
-  char response[640];
+  uint8_t map[STEAM_MAP_SIZE];
+  const unsigned pressed = steam_map_status(map);
+  char mapping[2 * STEAM_MAP_SIZE + 1];
+  static const char hex[] = "0123456789abcdef";
+  for (unsigned i = 0; i < STEAM_MAP_SIZE; ++i) {
+    mapping[2 * i] = hex[map[i] >> 4];
+    mapping[2 * i + 1] = hex[map[i] & 15];
+  }
+  mapping[2 * STEAM_MAP_SIZE] = 0;
+  char response[768];
   snprintf(response, sizeof(response),
-           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d}",
+           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u]}",
            ip, hostname, saved ? "true" : "false",
            esp_ota_get_app_description()->version,
            phone_switch_connected() ? "true" : "false",
            sequence_active ? "true" : "false", steam_status(),
            steam_rumble_enabled() ? "true" : "false",
            steam_jingle_autoplay() ? "true" : "false", steam_jingle_custom() ? "true" : "false",
-           steam.step, steam.issue, steam.advertisements, steam.rssi);
+           steam.step, steam.issue, steam.advertisements, steam.rssi, mapping, pressed, chords[0], chords[1], chords[2], chords[3]);
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_type(req, "application/json");
   return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
@@ -405,6 +515,7 @@ static esp_err_t install_update(httpd_req_t *req) {
 void phone_start(void) {
   input_queue = xQueueCreate(1, 7);
   input_lock = xSemaphoreCreateMutex();
+  load_macros();
   reconnect_timer = xTimerCreate("join-wifi", pdMS_TO_TICKS(4000), pdFALSE, NULL, reconnect);
   if (!input_queue || !input_lock || !reconnect_timer) return;
   tcpip_adapter_init();
