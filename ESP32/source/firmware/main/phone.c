@@ -261,6 +261,26 @@ static esp_err_t pair_switch(httpd_req_t *req) {
   return httpd_resp_send(req, "", 0);
 }
 
+static bool read_update_data(httpd_req_t *req, uint8_t *buffer, size_t size) {
+  unsigned timeouts = 0;
+  size_t received = 0;
+  while (received < size) {
+    int count = httpd_req_recv(req, (char *)buffer + received, size - received);
+    if (count == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 8) continue;
+    if (count <= 0) return false;
+    received += count;
+    timeouts = 0;
+  }
+  return true;
+}
+
+static esp_err_t update_error(httpd_req_t *req, const char *stage, esp_err_t result) {
+  char message[144];
+  snprintf(message, sizeof(message), "Update failed during %s (%s). Running firmware was kept.",
+           stage, esp_err_to_name(result));
+  return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, message);
+}
+
 static esp_err_t install_update(httpd_req_t *req) {
   const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
   if (!management_request(req) || !target ||
@@ -270,7 +290,9 @@ static esp_err_t install_update(httpd_req_t *req) {
   uint8_t buffer[1024];
   size_t remaining = req->content_len;
   size_t count = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
-  if (!read_body(req, buffer, count)) return ESP_FAIL;
+  if (!read_update_data(req, buffer, count)) {
+    return update_error(req, "upload", ESP_ERR_TIMEOUT);
+  }
 
   // ESP images begin with the image and first segment headers, then app metadata.
   esp_app_desc_t image;
@@ -284,27 +306,27 @@ static esp_err_t install_update(httpd_req_t *req) {
   }
 
   esp_ota_handle_t update;
-  if (esp_ota_begin(target, remaining, &update) != ESP_OK) {
-    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not open inactive firmware slot");
-  }
-  esp_err_t result = ESP_OK;
+  esp_err_t result = esp_ota_begin(target, remaining, &update);
+  if (result != ESP_OK) return update_error(req, "opening the inactive slot", result);
+  const char *stage = "writing the inactive slot";
   for (;;) {
     result = esp_ota_write(update, buffer, count);
     if (result != ESP_OK) break;
     remaining -= count;
     if (!remaining) break;
     count = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
-    if (!read_body(req, buffer, count)) {
-      result = ESP_FAIL;
+    if (!read_update_data(req, buffer, count)) {
+      stage = "upload";
+      result = ESP_ERR_TIMEOUT;
       break;
     }
   }
   // This SDK releases the update handle in esp_ota_end even on failure.
   esp_err_t verification = esp_ota_end(update);
-  if (result != ESP_OK || verification != ESP_OK ||
-      esp_ota_set_boot_partition(target) != ESP_OK) {
-    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Update failed. Running firmware was kept");
-  }
+  if (result != ESP_OK) return update_error(req, stage, result);
+  if (verification != ESP_OK) return update_error(req, "image verification", verification);
+  result = esp_ota_set_boot_partition(target);
+  if (result != ESP_OK) return update_error(req, "selecting the new boot slot", result);
   httpd_resp_send(req, "", 0);
   vTaskDelay(pdMS_TO_TICKS(500));
   esp_restart();

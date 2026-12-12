@@ -9,6 +9,13 @@
   [hidden] { display: none !important }
   body { margin: 0 }
   main { max-width: 48rem; margin: auto; padding: .65rem clamp(.65rem, 3vw, 1.5rem) 1rem }
+  .connection { display: flex; min-height: 2.3rem; align-items: center;
+    justify-content: space-between; gap: .5rem; margin-bottom: .35rem; font-size: .875rem }
+  .connection button { min-height: 2.25rem }
+  .connection [data-state="connected"] { color: #b4e2bd }
+  .input-monitor { display: grid; gap: .35rem; margin: 0; font-variant-numeric: tabular-nums }
+  .input-monitor div { display: flex; justify-content: space-between; gap: .65rem }
+  .input-monitor dd { margin: 0; text-align: right; overflow-wrap: anywhere }
   .views { display: grid; grid-template-columns: repeat(3, 1fr); gap: .3rem; margin-bottom: .65rem }
   button, select, textarea, input { font: inherit }
   button { min-height: 2.75rem; font-weight: 650; color: inherit; background: #292a34;
@@ -79,6 +86,10 @@
   }
 </style>
 <main>
+<div class="connection">
+  <span id="connection-status" role="status">Checking Switch connection…</span>
+  <button id="quick-pair" type="button" hidden>Pair Switch</button>
+</div>
 <nav class="views" aria-label="Controller views">
   <button type="button" data-view="play" aria-pressed="true">Controller</button>
   <button type="button" data-view="macros" aria-pressed="false">Cheats</button>
@@ -131,6 +142,16 @@
 <button type="button" id="toggle-gamepad" aria-pressed="false">Enable gamepad</button>
 <p id="gamepad-status" role="status">Connect a controller to this phone first.</p>
 </details>
+<details id="input-test">
+<summary>Input test</summary>
+<p>Open the Switch’s controller button test to compare these inputs with what the console receives.</p>
+<dl class="input-monitor">
+  <div><dt>Buttons</dt><dd id="input-buttons">—</dd></div>
+  <div><dt>D-pad</dt><dd id="input-dpad">Neutral</dd></div>
+  <div><dt>Left stick X / Y</dt><dd id="input-left">128 / 128</dd></div>
+  <div><dt>Right stick X / Y</dt><dd id="input-right">128 / 128</dd></div>
+</dl>
+</details>
 </section>
 <section id="macros" class="view panel" aria-label="Game cheats" hidden>
 <button id="refresh-cheats">Update lists from GitHub</button>
@@ -152,6 +173,7 @@
 </select>
 <div class="row">
   <button id="play-cheat" disabled>Play sequence</button>
+  <button id="pin-cheat" disabled>Pin</button>
   <button id="remove-cheat" disabled>Remove</button>
 </div>
 <p id="cheat-status" role="status"></p>
@@ -245,6 +267,25 @@ function inputFrame() {
   return state;
 }
 
+const inputTest = document.querySelector('#input-test');
+const inputDetails = ['buttons', 'dpad', 'left', 'right'].map(key =>
+  document.querySelector('#input-' + key));
+const faceNames = ['Y', 'B', 'A', 'X', 'L', 'R', 'ZL', 'ZR'];
+const sharedNames = ['−', '+', 'L3', 'R3', 'Home', 'Capture'];
+const directionNames = ['Up', 'Up-right', 'Right', 'Down-right', 'Down',
+  'Down-left', 'Left', 'Up-left', 'Neutral'];
+function showInputTest(state) {
+  if (!inputTest.open) return;
+  const names = sharedNames.filter((_, bit) => state[0] & (1 << bit))
+    .concat(faceNames.filter((_, bit) => state[1] & (1 << bit)));
+  const values = [names.join(', ') || '—', directionNames[state[2]],
+    `${state[3]} / ${state[4]}`, `${state[5]} / ${state[6]}`];
+  values.forEach((value, index) => {
+    if (inputDetails[index].textContent !== value) inputDetails[index].textContent = value;
+  });
+}
+inputTest.addEventListener('toggle', () => { if (inputTest.open) send(); });
+
 function send() {
   dirty = true;
   pending ??= flushInput().finally(() => { pending = undefined; });
@@ -262,6 +303,7 @@ async function flushInput() {
       });
       if (!response.ok) throw new Error('Input rejected');
       status.textContent = 'PiShock responding';
+      showInputTest(state);
     } catch {
       status.textContent = 'Input link lost. Check your Wi-Fi connection.';
       stopCheat();
@@ -506,29 +548,64 @@ const gameKey = 'uartswitchcon.cheat-game';
 try { cheatGame.value = localStorage.getItem(gameKey) || 'Vice City'; } catch {}
 if (!cheatGame.value) cheatGame.value = 'Vice City';
 
+const pinCheat = document.querySelector('#pin-cheat');
+const pinKey = 'uartswitchcon.cheat-pins.v1';
+let pinned = new Set();
+try {
+  const saved = JSON.parse(localStorage.getItem(pinKey) || '[]');
+  if (Array.isArray(saved)) pinned = new Set(saved.filter(item => typeof item === 'string'));
+} catch {}
+
+function pinId(value) {
+  const [kind, index] = value.split(':');
+  const items = {preset: builtInCheats, group: cheatGroups, saved: cheats};
+  const cheat = items[kind]?.[Number(index)];
+  return cheat ? JSON.stringify([cheatGame.value, kind, cheat.name]) : '';
+}
+
 function renderCheats() {
   const game = cheatGame.value;
   const selected = cheatList.value;
+  const favorites = document.createElement('optgroup');
+  favorites.label = 'Pinned';
   const entries = document.createElement('optgroup');
   entries.label = game === 'imported' ? 'Imported' : 'Individual cheats';
+  const groups = document.createElement('optgroup');
+  groups.label = 'Groups';
+  function add(group, name, value) {
+    const isPinned = pinned.has(pinId(value));
+    (isPinned ? favorites : group).append(new Option(name, value));
+  }
   if (game === 'imported') {
-    cheats.forEach((cheat, index) => entries.append(new Option(cheat.name, `saved:${index}`)));
+    cheats.forEach((cheat, index) => add(entries, cheat.name, `saved:${index}`));
   } else {
     builtInCheats.forEach((cheat, index) => {
       if (cheat.name.startsWith(game + ' / ')) {
-        entries.append(new Option(cheat.name.slice(game.length + 3), `preset:${index}`));
+        add(entries, cheat.name.slice(game.length + 3), `preset:${index}`);
       }
     });
   }
-  const groups = document.createElement('optgroup');
-  groups.label = 'Groups';
   cheatGroups.forEach((cheat, index) => {
-    if (cheat.game === game) groups.append(new Option(cheat.name, `group:${index}`));
+    if (cheat.game === game) add(groups, cheat.name, `group:${index}`);
   });
-  cheatList.replaceChildren(...[entries, groups].filter(group => group.children.length));
+  cheatList.replaceChildren(...[favorites, entries, groups].filter(group => group.children.length));
   if ([...cheatList.options].some(option => option.value === selected)) cheatList.value = selected;
   updateCheatButtons();
 }
+
+pinCheat.addEventListener('click', () => {
+  const key = pinId(cheatList.value);
+  if (!key) return;
+  if (pinned.has(key)) pinned.delete(key);
+  else pinned.add(key);
+  try {
+    localStorage.setItem(pinKey, JSON.stringify([...pinned]));
+  } catch {
+    cheatStatus.textContent = 'Pins are available for this session only.';
+  }
+  renderCheats();
+});
+
 cheatGame.addEventListener('change', () => {
   if (cheatRun) releaseAll();
   try { localStorage.setItem(gameKey, cheatGame.value); } catch {}
@@ -538,6 +615,8 @@ cheatGame.addEventListener('change', () => {
 function updateCheatButtons() {
   playCheat.disabled = !cheatList.value;
   removeCheat.disabled = !cheatList.value.startsWith('saved:');
+  pinCheat.disabled = !cheatList.value;
+  pinCheat.textContent = pinned.has(pinId(cheatList.value)) ? 'Unpin' : 'Pin';
   const [kind, row] = cheatList.value.split(':');
   document.querySelector('#cheat-group-members').textContent =
     kind === 'group' ? cheatGroups[Number(row)].members.join(' → ') : '';
@@ -800,8 +879,16 @@ const address = document.querySelector('#network-address');
 const wifiForm = document.querySelector('#wifi');
 const forgetWifi = document.querySelector('#forget-wifi');
 const pair = document.querySelector('#pair');
+const quickPair = document.querySelector('#quick-pair');
+const connectionStatus = document.querySelector('#connection-status');
+function showConnection(state, message) {
+  connectionStatus.dataset.state = state;
+  if (connectionStatus.textContent !== message) connectionStatus.textContent = message;
+  quickPair.hidden = state !== 'disconnected';
+}
 let updatingWifi = false;
 let pairingUntil = 0;
+let updatingFirmware = false;
 
 async function updateSettings() {
   try {
@@ -823,9 +910,13 @@ async function updateSettings() {
     switchStatus.textContent = data.paired ? 'Switch connected.' :
       Date.now() < pairingUntil ? 'Ready to pair. Open Change Grip/Order on the Switch.' :
       'Switch disconnected.';
+    if (data.paired) showConnection('connected', 'Switch connected');
+    else if (Date.now() < pairingUntil) showConnection('pairing', 'Pairing · Open Change Grip/Order');
+    else showConnection('disconnected', 'Switch disconnected');
   } catch {
     if (!updatingWifi) networkStatus.textContent = 'Device unreachable. Rejoin its hotspot to recover.';
     switchStatus.textContent = 'Switch status unavailable.';
+    if (!updatingFirmware) showConnection('offline', 'PiShock unreachable');
   }
 }
 
@@ -874,16 +965,20 @@ pair.addEventListener('click', async () => {
   try {
     await manage('/pair');
     pairingUntil = Date.now() + 30000;
+    showConnection('pairing', 'Pairing · Open Change Grip/Order');
     switchStatus.textContent = 'Pairing requested. Open Change Grip/Order on the Switch.';
   } catch (error) {
     switchStatus.textContent = error.message;
+    showConnection('disconnected', 'Pairing failed');
   } finally {
     pair.disabled = false;
   }
 });
 const setupActive = () => settings.open && !document.querySelector('#setup').hidden;
 settings.addEventListener('toggle', () => { if (setupActive()) updateSettings(); });
-setInterval(() => { if (setupActive() && !document.hidden) updateSettings(); }, 4000);
+quickPair.addEventListener('click', () => pair.click());
+setInterval(() => { if (!document.hidden && !updatingFirmware) updateSettings(); }, 4000);
+updateSettings();
 const views = [...document.querySelectorAll('.view')];
 const viewButtons = [...document.querySelectorAll('[data-view]')];
 for (const button of viewButtons) {
@@ -943,6 +1038,7 @@ checkUpdate.addEventListener('click', async () => {
 updateFile.addEventListener('change', updateInstallButton);
 installUpdate.addEventListener('click', async () => {
   checkUpdate.disabled = installUpdate.disabled = updateFile.disabled = true;
+  updatingFirmware = true;
   try {
     const file = updateFile.files[0];
     updateStatus.textContent = file ? 'Preparing firmware…' : 'Downloading firmware from GitHub…';
@@ -960,6 +1056,7 @@ installUpdate.addEventListener('click', async () => {
     updateStatus.textContent = 'Update accepted. The PiShock is rebooting. Reopen this page in a few seconds.';
   } catch (error) {
     updateStatus.textContent = error.message;
+    updatingFirmware = false;
     checkUpdate.disabled = updateFile.disabled = false;
     updateInstallButton();
   }

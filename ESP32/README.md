@@ -164,3 +164,13 @@ the PiShock in one request. The device schedules the presses and
 releases locally and stops if the Switch disconnects. A new manual input
 or **Stop sequence** cancels playback. The completion message means the
 controller sent the sequence. Watch the game for activation.
+
+The Controller tab's **Input test** shows the most recent input the PiShock
+accepted from that browser. Use the Switch's controller test to verify what
+the console actually receives. The connection indicator is visible in every
+tab and offers pairing when the Switch is disconnected. Select a cheat or
+group and tap **Pin** to keep it at the top of its game list.
+
+If OTA fails, keep the running firmware and read the stage and ESP-IDF error
+shown by the updater. Older builds give a generic failure message. A USB
+recovery installation uses the four OTA migration files listed above.
