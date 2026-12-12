@@ -12,6 +12,9 @@
   .connection { display: flex; min-height: 2.3rem; align-items: center;
     justify-content: space-between; gap: .5rem; margin-bottom: .35rem; font-size: .875rem }
   .connection button { min-height: 2.25rem }
+  .connection-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .35rem }
+  #fullscreen-error { margin: .25rem 0 .65rem; font-size: .875rem }
+  :fullscreen { background: #141519; overflow: auto }
   .connection [data-state="connected"] { color: #b4e2bd }
   .input-monitor { display: grid; gap: .35rem; margin: 0; font-variant-numeric: tabular-nums }
   .input-monitor div { display: flex; justify-content: space-between; gap: .65rem }
@@ -88,8 +91,12 @@
 <main>
 <div class="connection">
   <span id="connection-status" role="status">Checking Switch connection…</span>
-  <button id="quick-pair" type="button" hidden>Pair Switch</button>
+  <div class="connection-actions">
+    <button id="quick-pair" type="button" hidden>Pair Switch</button>
+    <button id="fullscreen" type="button" hidden>Full screen</button>
+  </div>
 </div>
+<p id="fullscreen-error" role="status" hidden></p>
 <nav class="views" aria-label="Controller views">
   <button type="button" data-view="play" aria-pressed="true">Controller</button>
   <button type="button" data-view="macros" aria-pressed="false">Cheats</button>
@@ -1083,6 +1090,31 @@ landscapeQuery.addEventListener('change', () => {
   applyLayout();
 });
 applyLayout();
+
+const fullscreenButton = document.querySelector('#fullscreen');
+const fullscreenError = document.querySelector('#fullscreen-error');
+function syncFullscreenButton() {
+  fullscreenButton.hidden = !document.fullscreenEnabled ||
+    typeof document.documentElement.requestFullscreen !== 'function' ||
+    typeof document.exitFullscreen !== 'function';
+  fullscreenButton.textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen';
+}
+fullscreenButton.addEventListener('click', async () => {
+  fullscreenButton.disabled = true;
+  fullscreenError.hidden = true;
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  } catch {
+    fullscreenError.textContent = 'This browser could not switch full screen mode.';
+    fullscreenError.hidden = false;
+  } finally {
+    fullscreenButton.disabled = false;
+    syncFullscreenButton();
+  }
+});
+document.addEventListener('fullscreenchange', syncFullscreenButton);
+syncFullscreenButton();
 
 document.querySelector('#release').addEventListener('click', releaseAll);
 window.addEventListener('blur', releaseAll);

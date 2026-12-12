@@ -154,6 +154,10 @@ original three-byte web input packets from existing clients.
 
 ### Controller layout and cheat playback
 
+Tap **Full screen** above the tabs to hide the browser chrome. **Exit full
+screen** restores it. The button appears in browsers that expose the
+Fullscreen API.
+
 Choose **Auto**, **Vertical**, or **Horizontal** in the Controller tab.
 Auto follows the phone's orientation. Choose a game in **Cheats** to see
 its individual codes and groups, or choose **Imported sequences** for
