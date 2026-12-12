@@ -6,10 +6,37 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "nvs.h"
 
 typedef enum { STARTING, IDLE, SCANNING, CONNECTING, CONFIGURING, READY, ERROR } steam_state_t;
 static volatile steam_state_t state;
 static volatile bool forward_rumble;
+static volatile bool jingle_playing;
+static volatile uint32_t link_generation;
+static QueueHandle_t saved_jingle, pending_jingle;
+
+typedef struct {
+  uint8_t length;
+  uint8_t notes[STEAM_JINGLE_MAX_BYTES];
+} jingle_t;
+
+typedef struct {
+  uint32_t link;
+  jingle_t score;
+} jingle_request_t;
+
+// Dragonborn - Connection Chime. MIDI pitch and little-endian milliseconds.
+static const jingle_t default_jingle = {39, {
+  0, 8, 7, 59, 44, 1, 61, 44, 1,
+  62, 8, 7, 59, 44, 1, 61, 44, 1,
+  62, 8, 7, 64, 44, 1, 61, 44, 1, 62, 44, 1,
+  64, 44, 1, 66, 88, 2, 59, 220, 5,
+}};
+static const uint16_t half_period_us[] = {
+  3822, 3608, 3405, 3214, 3034, 2863, 2703, 2551, 2408, 2273, 2145, 2025,
+};
+static volatile bool jingle_autoplay = true;
+static volatile bool jingle_custom;
 static esp_gatt_if_t client = ESP_GATT_IF_NONE;
 static uint16_t connection, service_start, service_end, input_handle, feature_handle;
 static esp_bd_addr_t peer;
@@ -125,8 +152,109 @@ static esp_err_t feature(uint8_t *packet, size_t length) {
       sizeof(report), report, ESP_GATT_WRITE_TYPE_RSP, ESP_GATT_AUTH_REQ_NO_MITM);
 }
 
+static bool valid_jingle(const uint8_t *notes, size_t size) {
+  if (!size || size > STEAM_JINGLE_MAX_BYTES || size % 3) return false;
+  unsigned total = 0;
+  bool pitched = false;
+  for (size_t i = 0; i < size; i += 3) {
+    const unsigned pitch = notes[i];
+    const unsigned duration = read16(notes + i + 1);
+    if ((pitch && (pitch < 48 || pitch > 84)) || duration < 50 || duration > 4000) return false;
+    pitched |= pitch != 0;
+    total += duration;
+  }
+  return pitched && total <= 15000;
+}
+
+static void load_jingle(void) {
+  jingle_t score = default_jingle;
+  nvs_handle handle;
+  if (nvs_open("steam_chime", NVS_READONLY, &handle) == ESP_OK) {
+    uint8_t autoplay;
+    if (nvs_get_u8(handle, "autoplay", &autoplay) == ESP_OK) jingle_autoplay = autoplay != 0;
+    uint8_t notes[STEAM_JINGLE_MAX_BYTES];
+    size_t size = sizeof(notes);
+    if (nvs_get_blob(handle, "score", notes, &size) == ESP_OK && valid_jingle(notes, size)) {
+      memcpy(score.notes, notes, size);
+      score.length = size;
+      jingle_custom = true;
+    }
+    nvs_close(handle);
+  }
+  xQueueOverwrite(saved_jingle, &score);
+}
+
+bool steam_jingle_autoplay(void) { return jingle_autoplay; }
+bool steam_jingle_custom(void) { return jingle_custom; }
+
+esp_err_t steam_jingle_set_autoplay(bool enabled) {
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
+  if (result != ESP_OK) return result;
+  result = nvs_set_u8(handle, "autoplay", enabled);
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  if (result == ESP_OK) jingle_autoplay = enabled;
+  return result;
+}
+
+esp_err_t steam_jingle_save(const uint8_t *notes, size_t size) {
+  if (!saved_jingle) return ESP_ERR_INVALID_STATE;
+  if (size && !valid_jingle(notes, size)) return ESP_ERR_INVALID_ARG;
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
+  if (result != ESP_OK) return result;
+  result = size ? nvs_set_blob(handle, "score", notes, size) : nvs_erase_key(handle, "score");
+  if (!size && result == ESP_ERR_NVS_NOT_FOUND) result = ESP_OK;
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  if (result == ESP_OK) {
+    jingle_t score = default_jingle;
+    if (size) {
+      memcpy(score.notes, notes, size);
+      score.length = size;
+    }
+    xQueueOverwrite(saved_jingle, &score);
+    jingle_custom = size != 0;
+  }
+  return result;
+}
+
+esp_err_t steam_jingle_play(void) {
+  if (state != READY || !pending_jingle) return ESP_ERR_INVALID_STATE;
+  jingle_request_t request = {.link = link_generation};
+  if (xQueuePeek(saved_jingle, &request.score, 0) != pdTRUE) return ESP_ERR_INVALID_STATE;
+  xQueueOverwrite(pending_jingle, &request);
+  return ESP_OK;
+}
+
+static void play_jingles(void *unused) {
+  (void)unused;
+  jingle_request_t request;
+  for (;;) {
+    if (xQueueReceive(pending_jingle, &request, portMAX_DELAY) != pdTRUE) continue;
+    jingle_playing = true;
+    for (unsigned i = 0; i < request.score.length; i += 3) {
+      if (state != READY || link_generation != request.link) break;
+      const unsigned pitch = request.score.notes[i];
+      const unsigned duration = read16(request.score.notes + i + 1);
+      if (pitch) {
+        const unsigned semitones = pitch - 48;
+        const unsigned period = half_period_us[semitones % 12] >> (semitones / 12);
+        const unsigned cycles = (duration - 20) * 1000 / period / 2;
+        uint8_t command[] = {0x8f, 8, 0, period, period >> 8, period, period >> 8,
+                             cycles, cycles >> 8, 0};
+        if (feature(command, sizeof(command)) != ESP_OK) break;
+      }
+      // Wake early for a new preview.
+      if (xQueuePeek(pending_jingle, &request, pdMS_TO_TICKS(duration)) == pdTRUE) break;
+    }
+    jingle_playing = false;
+  }
+}
+
 esp_err_t steam_pulse(unsigned pad) {
-  if (state != READY || pad > 1) return ESP_ERR_INVALID_STATE;
+  if (state != READY || pad > 1 || jingle_playing) return ESP_ERR_INVALID_STATE;
   // Valve pad command: 500 us on, 500 us off, 30 repeats, neutral gain.
   uint8_t command[] = {0x8f, 8, pad, 0xf4, 1, 0xf4, 1, 30, 0, 0};
   return feature(command, sizeof(command));
@@ -162,6 +290,7 @@ void steam_switch_rumble(const uint8_t *data, size_t size) {
 
 static void reset_link(steam_state_t next) {
   state = next;
+  ++link_generation;
   input_handle = feature_handle = service_start = service_end = 0;
   buttons = 0;
   lx = ly = px = py = rx = ry = 0;
@@ -247,8 +376,10 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
     }
     case ESP_GATTC_WRITE_CHAR_EVT:
       if (state == CONFIGURING) {
-        if (param->write.status == ESP_GATT_OK) state = READY;
-        else reject_link();
+        if (param->write.status == ESP_GATT_OK) {
+          state = READY;
+          if (jingle_autoplay) steam_jingle_play();
+        } else reject_link();
       }
       break;
     case ESP_GATTC_NOTIFY_EVT:
@@ -308,6 +439,18 @@ void steam_init(void) {
       esp_ble_gattc_register_callback(gatt_event) != ESP_OK) {
     state = ERROR;
     return;
+  }
+  saved_jingle = xQueueCreate(1, sizeof(jingle_t));
+  pending_jingle = xQueueCreate(1, sizeof(jingle_request_t));
+  if (saved_jingle && pending_jingle) {
+    load_jingle();
+    if (xTaskCreate(play_jingles, "steam_chime", 3072, NULL, 4, NULL) != pdPASS) {
+      vQueueDelete(pending_jingle);
+      pending_jingle = NULL;
+    }
+  } else if (pending_jingle) {
+    vQueueDelete(pending_jingle);
+    pending_jingle = NULL;
   }
   uint8_t auth = ESP_LE_AUTH_BOND;
   uint8_t io = ESP_IO_CAP_NONE;

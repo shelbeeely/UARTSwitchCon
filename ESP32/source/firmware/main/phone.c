@@ -227,11 +227,15 @@ static esp_err_t api_info(httpd_req_t *req) {
 }
 
 static esp_err_t steam_control(httpd_req_t *req) {
-  if (!management_request(req) || req->content_len != 1) {
+  if (!management_request(req) || req->content_len < 1 || req->content_len > 1 + STEAM_JINGLE_MAX_BYTES) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Steam Controller request");
   }
-  uint8_t command;
-  if (!read_body(req, &command, 1)) return ESP_FAIL;
+  uint8_t body[1 + STEAM_JINGLE_MAX_BYTES];
+  if (!read_body(req, body, req->content_len)) return ESP_FAIL;
+  const uint8_t command = body[0];
+  if ((command == 9) != (req->content_len > 1)) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid chime payload");
+  }
   esp_err_t result = ESP_OK;
   switch (command) {
     case 0: result = steam_pair(); break;
@@ -239,6 +243,11 @@ static esp_err_t steam_control(httpd_req_t *req) {
     case 2: result = steam_pulse(1); break;
     case 3: steam_enable_rumble(true); break;
     case 4: steam_enable_rumble(false); break;
+    case 5: result = steam_jingle_play(); break;
+    case 6: result = steam_jingle_save(NULL, 0); break;
+    case 7: result = steam_jingle_set_autoplay(true); break;
+    case 8: result = steam_jingle_set_autoplay(false); break;
+    case 9: result = steam_jingle_save(body + 1, req->content_len - 1); break;
     default: result = ESP_ERR_INVALID_ARG; break;
   }
   if (result != ESP_OK) {
@@ -262,14 +271,15 @@ static esp_err_t network_status(httpd_req_t *req) {
   xSemaphoreTake(input_lock, portMAX_DELAY);
   bool sequence_active = sequence != NULL;
   xSemaphoreGive(input_lock);
-  char response[280];
+  char response[384];
   snprintf(response, sizeof(response),
-           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s}",
+           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s}",
            ip, hostname, saved ? "true" : "false",
            esp_ota_get_app_description()->version,
            phone_switch_connected() ? "true" : "false",
            sequence_active ? "true" : "false", steam_status(),
-           steam_rumble_enabled() ? "true" : "false");
+           steam_rumble_enabled() ? "true" : "false",
+           steam_jingle_autoplay() ? "true" : "false", steam_jingle_custom() ? "true" : "false");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_type(req, "application/json");
   return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
