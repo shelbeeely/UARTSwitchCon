@@ -53,7 +53,12 @@ static volatile bool jingle_autoplay = true;
 static volatile bool jingle_custom;
 static esp_gatt_if_t client = ESP_GATT_IF_NONE;
 static uint16_t connection, service_start, service_end, input_handle, feature_handle;
-static esp_bd_addr_t peer;
+static esp_bd_addr_t peer, remembered_peer;
+static portMUX_TYPE scan_lock = portMUX_INITIALIZER_UNLOCKED;
+static bool peer_remembered;
+static volatile bool reconnect_scan;
+static QueueHandle_t paired_peers;
+static esp_err_t start_scan(bool reconnect);
 static QueueHandle_t frames;
 static uint8_t segments[8 * 18], next_segment;
 static uint32_t buttons;
@@ -360,6 +365,48 @@ static void reject_link(void) {
   esp_ble_gattc_close(client, connection);
 }
 
+static bool load_peer(esp_bd_addr_t address) {
+  nvs_handle handle;
+  if (nvs_open("steam_chime", NVS_READONLY, &handle) != ESP_OK) return false;
+  size_t size = sizeof(esp_bd_addr_t);
+  const esp_err_t result = nvs_get_blob(handle, "peer", address, &size);
+  nvs_close(handle);
+  return result == ESP_OK && size == sizeof(esp_bd_addr_t);
+}
+
+static bool save_peer(const esp_bd_addr_t address) {
+  nvs_handle handle;
+  if (nvs_open("steam_chime", NVS_READWRITE, &handle) != ESP_OK) return false;
+  esp_err_t result = nvs_set_blob(handle, "peer", address, sizeof(esp_bd_addr_t));
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  return result == ESP_OK;
+}
+
+static void reconnect_task(void *unused) {
+  (void)unused;
+  esp_bd_addr_t persisted, paired;
+  bool have_persisted = load_peer(persisted);
+  for (;;) {
+    if (xQueueReceive(paired_peers, paired, pdMS_TO_TICKS(2500)) == pdTRUE) {
+      if ((!have_persisted || memcmp(paired, persisted, sizeof(paired))) && save_peer(paired)) {
+        memcpy(persisted, paired, sizeof(persisted));
+        have_persisted = true;
+      }
+    } else {
+      start_scan(true);
+    }
+  }
+}
+
+static void remember_peer(void) {
+  portENTER_CRITICAL(&scan_lock);
+  memcpy(remembered_peer, peer, sizeof(remembered_peer));
+  peer_remembered = true;
+  portEXIT_CRITICAL(&scan_lock);
+  if (paired_peers) xQueueOverwrite(paired_peers, peer);
+}
+
 static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
                        esp_ble_gattc_cb_param_t *param) {
   switch (event) {
@@ -434,6 +481,7 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
     case ESP_GATTC_WRITE_CHAR_EVT:
       if (state == CONFIGURING) {
         if (param->write.status == ESP_GATT_OK) {
+          remember_peer();
           state = READY;
           if (jingle_autoplay) steam_jingle_play();
         } else reject_link();
@@ -456,7 +504,7 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
   switch (event) {
     case ESP_GAP_BLE_SCAN_PARAM_SET_COMPLETE_EVT:
       if (param->scan_param_cmpl.status != ESP_BT_STATUS_SUCCESS) state = ERROR;
-      else if (state == SCANNING && esp_ble_gap_start_scanning(20) != ESP_OK) state = ERROR;
+      else if (state == SCANNING && esp_ble_gap_start_scanning(reconnect_scan ? 5 : 20) != ESP_OK) state = ERROR;
       break;
     case ESP_GAP_BLE_SCAN_START_COMPLETE_EVT:
       if (param->scan_start_cmpl.status != ESP_BT_STATUS_SUCCESS) state = ERROR;
@@ -471,10 +519,15 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
       uint8_t length;
       const uint8_t *name = esp_ble_resolve_adv_data(param->scan_rst.ble_adv,
                                                    ESP_BLE_AD_TYPE_NAME_CMPL, &length);
-      if (!name || (length != 15 && length != 16) ||
-          (length == 15 && memcmp(name, "SteamController", 15)) ||
-          (length == 16 && memcmp(name, "Steam Controller", 16))) break;
-      state = CONNECTING;
+      const bool steam_name = name &&
+          ((length == 15 && !memcmp(name, "SteamController", 15)) ||
+           (length == 16 && !memcmp(name, "Steam Controller", 16)));
+      portENTER_CRITICAL(&scan_lock);
+      const bool match = reconnect_scan ?
+          !memcmp(remembered_peer, param->scan_rst.bda, sizeof(remembered_peer)) : steam_name;
+      if (match) state = CONNECTING;
+      portEXIT_CRITICAL(&scan_lock);
+      if (!match) break;
       memcpy(peer, param->scan_rst.bda, sizeof(peer));
       esp_ble_gap_stop_scanning();
       if (esp_ble_gattc_open(client, peer, param->scan_rst.ble_addr_type, true) != ESP_OK) state = ERROR;
@@ -516,30 +569,53 @@ void steam_init(void) {
   esp_ble_gap_set_security_param(ESP_BLE_SM_IOCAP_MODE, &io, sizeof(io));
   esp_ble_gap_set_security_param(ESP_BLE_SM_SET_INIT_KEY, &keys, sizeof(keys));
   esp_ble_gap_set_security_param(ESP_BLE_SM_SET_RSP_KEY, &keys, sizeof(keys));
+  peer_remembered = load_peer(remembered_peer);
+  paired_peers = xQueueCreate(1, sizeof(esp_bd_addr_t));
+  if (paired_peers && xTaskCreate(reconnect_task, "steam_reconnect", 3072, NULL, 3, NULL) != pdPASS) {
+    vQueueDelete(paired_peers);
+    paired_peers = NULL;
+  }
   if (esp_ble_gattc_app_register(0) != ESP_OK) state = ERROR;
 }
 
-esp_err_t steam_pair(void) {
-  if (client == ESP_GATT_IF_NONE || (state != IDLE && state != ERROR)) {
+static esp_err_t start_scan(bool reconnect) {
+  portENTER_CRITICAL(&scan_lock);
+  if (!reconnect && state == SCANNING && reconnect_scan) {
+    // Allow the user to pair a new controller during a background scan.
+    reconnect_scan = false;
+    portEXIT_CRITICAL(&scan_lock);
+    return ESP_OK;
+  }
+  if (client == ESP_GATT_IF_NONE || (state != IDLE && state != ERROR) ||
+      (reconnect && !peer_remembered)) {
+    portEXIT_CRITICAL(&scan_lock);
     return ESP_ERR_INVALID_STATE;
   }
-  static esp_ble_scan_params_t scan = {
+  reconnect_scan = reconnect;
+  state = SCANNING;
+  portEXIT_CRITICAL(&scan_lock);
+
+  esp_ble_scan_params_t scan = {
     .scan_type = BLE_SCAN_TYPE_ACTIVE,
     .own_addr_type = BLE_ADDR_TYPE_PUBLIC,
     .scan_filter_policy = BLE_SCAN_FILTER_ALLOW_ALL,
-    .scan_interval = 0x70,
+    .scan_interval = reconnect ? 0x100 : 0x70,
     .scan_window = 0x32,
     .scan_duplicate = BLE_SCAN_DUPLICATE_DISABLE,
   };
-  state = SCANNING;
   esp_err_t result = esp_ble_gap_set_scan_params(&scan);
   if (result != ESP_OK) state = ERROR;
   return result;
 }
 
+esp_err_t steam_pair(void) {
+  return start_scan(false);
+}
+
 const char *steam_status(void) {
   static const char *const names[] = {"starting","idle","scanning","connecting","configuring","ready","error"};
-  return names[state];
+  const steam_state_t current = state;
+  return current == SCANNING && reconnect_scan ? "reconnecting" : names[current];
 }
 
 bool steam_read(uint8_t input[7]) {

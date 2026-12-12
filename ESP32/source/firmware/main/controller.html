@@ -926,6 +926,7 @@ const steamLabels = {
   starting: 'Bluetooth is starting…',
   idle: 'Steam Controller disconnected.',
   scanning: 'Looking for Steam Controller…',
+  reconnecting: 'Looking for your paired Steam Controller…',
   connecting: 'Connecting over BLE…',
   configuring: 'Configuring Valve gamepad reports…',
   ready: 'Steam Controller connected.',
@@ -934,7 +935,7 @@ const steamLabels = {
 
 function showSteam(state) {
   steamStatus.textContent = steamLabels[state] || 'Steam Controller status unavailable.';
-  steamPair.disabled = !['idle', 'error'].includes(state);
+  steamPair.disabled = !['idle', 'error', 'reconnecting'].includes(state);
   steamLeft.disabled = steamRight.disabled = state !== 'ready';
 }
 
