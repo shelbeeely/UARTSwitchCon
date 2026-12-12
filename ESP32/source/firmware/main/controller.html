@@ -228,6 +228,10 @@ If the console asks, press and hold L + R below.</p>
 <details>
 <summary>Steam Controller (2015)</summary>
 <p>With Valve BLE firmware installed, turn the controller off, then hold Y and press Steam to pair.</p>
+<label>Bluetooth address (optional)
+  <input id="steam-address" type="text" placeholder="XX:XX:XX:XX:XX:XX" maxlength="17"
+         autocomplete="off" spellcheck="false">
+</label>
 <p id="steam-status" role="status">Open Setup to check the Steam Controller link.</p>
 <div class="row">
   <button type="button" id="steam-pair">Pair Steam Controller</button>
@@ -930,18 +934,29 @@ const steamLabels = {
   connecting: 'Connecting over BLE…',
   configuring: 'Configuring Valve gamepad reports…',
   ready: 'Steam Controller connected.',
-  error: 'Steam Controller connection failed. Check BLE pairing mode.'
+  error: 'Steam Controller connection failed. Check BLE pairing mode.',
+  not_found: 'No matching Bluetooth advertisement. Check the address and retry with Y + Steam.'
 };
 
 function showSteam(state) {
   steamStatus.textContent = steamLabels[state] || 'Steam Controller status unavailable.';
-  steamPair.disabled = !['idle', 'error', 'reconnecting'].includes(state);
+  steamPair.disabled = !['idle', 'error', 'not_found', 'scanning', 'reconnecting'].includes(state);
   steamLeft.disabled = steamRight.disabled = state !== 'ready';
 }
 
 async function steamCommand(command) {
   try {
-    await manage('/steam', new Uint8Array([command]));
+    const body = [command];
+    if (command === 0) {
+      const address = document.querySelector('#steam-address').value.trim();
+      if (address) {
+        if (!/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(address)) {
+          throw new Error('Enter six hexadecimal pairs separated by colons.');
+        }
+        body.push(...address.split(':').map(byte => Number.parseInt(byte, 16)));
+      }
+    }
+    await manage('/steam', new Uint8Array(body));
     if (command === 0) showSteam('scanning');
   } catch (error) {
     steamStatus.textContent = error.message;
