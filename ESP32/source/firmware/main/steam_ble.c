@@ -88,7 +88,7 @@ static uint8_t axis(int16_t value, bool invert) {
 
 // Input indices 0–18 are their report bits. Index 19 is the stick click (bit 22).
 static const uint8_t default_map[STEAM_MAP_SIZE] = {
-  8,7,6,5,1,2,4,3,16,17,18,15,9,13,10,0,0,19,12,11
+  8,7,6,5,1,2,4,3,15,17,18,16,9,13,10,0,0,19,12,11
 };
 static uint8_t button_map[STEAM_MAP_SIZE];
 static portMUX_TYPE map_lock = portMUX_INITIALIZER_UNLOCKED;

@@ -201,6 +201,9 @@ reconnects when it advertises again in Valve BLE mode, including after a PiShock
 reboot. The pairing button can still select another controller.
 
 Use **Steam Controller → Button mapping** to remap digital inputs, including both rear paddles. Saved bindings apply on the PiShock after reboot.
+Use **Macro triggers** to store up to four sequences on the PiShock. Assign a
+paddle or a physical button combination. A trigger runs once per press and
+uses the same sequence timing as the Cheats tab.
 
 #### Steam Controller connection chime
 
