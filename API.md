@@ -87,3 +87,5 @@ request = Request(
 with urlopen(request, timeout=5):
     pass
 ```
+
+Steam Controller pairing diagnostics in `GET /status` include `steam_step`, `steam_issue`, `steam_advertisements` (reports received in the current or last scan), and `steam_rssi` (matched advertisement RSSI in dBm, or 127 before a match).

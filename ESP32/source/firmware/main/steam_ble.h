@@ -18,6 +18,15 @@ esp_err_t steam_jingle_save(const uint8_t *notes, size_t size);
 esp_err_t steam_jingle_play(void);
 esp_err_t steam_pair(const uint8_t *address);
 const char *steam_status(void);
+
+typedef struct {
+  const char *step;
+  const char *issue;
+  unsigned advertisements;
+  int rssi;
+} steam_diagnostics_t;
+
+steam_diagnostics_t steam_diagnostics(void);
 bool steam_read(uint8_t input[7]);
 esp_err_t steam_pulse(unsigned pad);
 void steam_enable_rumble(bool enabled);

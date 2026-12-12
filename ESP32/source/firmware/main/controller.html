@@ -226,13 +226,18 @@ If the console asks, press and hold L + R below.</p>
 </div>
 </details>
 <details>
-<summary>Steam Controller (2015)</summary>
+<summary id="steam-summary">Steam Controller (2015)</summary>
 <p>With Valve BLE firmware installed, turn the controller off, then hold Y and press Steam to pair.</p>
 <label>Bluetooth address (optional)
   <input id="steam-address" type="text" placeholder="XX:XX:XX:XX:XX:XX" maxlength="17"
          autocomplete="off" spellcheck="false">
 </label>
 <p id="steam-status" role="status">Open Setup to check the Steam Controller link.</p>
+<div id="steam-diagnostics" hidden>
+  <progress id="steam-progress" max="4" value="0" aria-label="Steam Controller pairing progress"></progress>
+  <p id="steam-scan-detail"></p>
+  <p id="steam-issue" role="status" hidden></p>
+</div>
 <div class="row">
   <button type="button" id="steam-pair">Pair Steam Controller</button>
   <button type="button" id="steam-left" disabled>Test left haptic</button>
@@ -938,10 +943,49 @@ const steamLabels = {
   not_found: 'No matching Bluetooth advertisement. Check the address and retry with Y + Steam.'
 };
 
-function showSteam(state) {
-  steamStatus.textContent = steamLabels[state] || 'Steam Controller status unavailable.';
+function showSteam(state, step) {
+  const message = (state === 'configuring' && steamSteps[step]) ||
+    steamLabels[state] || 'Steam Controller status unavailable.';
+  if (steamStatus.textContent !== message) steamStatus.textContent = message;
   steamPair.disabled = !['idle', 'error', 'not_found', 'scanning', 'reconnecting'].includes(state);
   steamLeft.disabled = steamRight.disabled = state !== 'ready';
+}
+
+const steamSteps = {
+  mtu: 'Negotiating BLE connection settings…',
+  valve_service: 'Finding the Valve controller service…',
+  notifications: 'Subscribing to controller input…',
+  valve_mode: 'Enabling Valve gamepad mode…'
+};
+const steamIssues = {
+  initialization: 'The Bluetooth host did not initialize.',
+  client_registration: 'The Bluetooth client could not register.',
+  scan_setup: 'The Bluetooth scan could not be configured.',
+  scan_start: 'The Bluetooth scan could not start.',
+  no_advertisements: 'No BLE advertisements were received. Put the controller in pairing mode with Y + Steam and retry.',
+  no_match: 'Other BLE advertisements were received, but none matched the controller. Check its address and retry with Y + Steam.',
+  ble_link: 'The controller was seen, but the BLE connection could not open. Disconnect it from any other host and retry.',
+  mtu: 'The BLE link opened, but connection setup failed.',
+  valve_service: 'The BLE link opened, but the Valve controller service or its characteristics could not be read.',
+  notifications: 'The Valve service was found, but the input subscription failed.',
+  valve_mode: 'The controller did not accept the command to enable Valve gamepad mode.',
+  link_dropped: 'The BLE link dropped during setup.'
+};
+const steamProgress = document.querySelector('#steam-progress');
+const steamScanDetail = document.querySelector('#steam-scan-detail');
+const steamIssue = document.querySelector('#steam-issue');
+
+function showSteamDiagnostics(data) {
+  document.querySelector('#steam-diagnostics').hidden = typeof data.steam_advertisements !== 'number';
+  const stage = {scanning: 1, reconnecting: 1, connecting: 2, configuring: 3, ready: 4};
+  steamProgress.value = stage[data.steam] ?? 0;
+  const count = data.steam_advertisements ?? 0;
+  const signal = data.steam_rssi === 127 || typeof data.steam_rssi !== 'number' ?
+    'No matching signal yet' : `Matched signal ${data.steam_rssi} dBm`;
+  steamScanDetail.textContent = `${count} BLE advertisement reports · ${signal}`;
+  const issue = Object.hasOwn(steamIssues, data.steam_issue) ? steamIssues[data.steam_issue] : '';
+  steamIssue.hidden = !issue;
+  if (steamIssue.textContent !== issue) steamIssue.textContent = issue;
 }
 
 async function steamCommand(command) {
@@ -1084,7 +1128,8 @@ async function updateSettings() {
     const response = await fetch('/status', {cache: 'no-store', signal: AbortSignal.timeout(2500)});
     if (!response.ok) throw new Error('Status unavailable');
     const data = await response.json();
-    showSteam(data.steam);
+    showSteam(data.steam, data.steam_step);
+    showSteamDiagnostics(data);
     steamRumble.checked = Boolean(data.steam_rumble);
     chimeAuto.checked = Boolean(data.steam_chime_auto);
     chimePreview.disabled = data.steam !== 'ready';
@@ -1173,7 +1218,20 @@ pair.addEventListener('click', async () => {
 const setupActive = () => settings.open && !document.querySelector('#setup').hidden;
 settings.addEventListener('toggle', () => { if (setupActive()) updateSettings(); });
 quickPair.addEventListener('click', () => pair.click());
-setInterval(() => { if (!document.hidden && !updatingFirmware) updateSettings(); }, 4000);
+const steamPanel = document.querySelector('#steam-summary').parentElement;
+let statusPollTicks = 0;
+let statusPollPending = false;
+setInterval(async () => {
+  statusPollTicks = (statusPollTicks + 1) % 4;
+  if (document.hidden || updatingFirmware || statusPollPending ||
+      (!(settings.open && steamPanel.open) && statusPollTicks !== 0)) return;
+  statusPollPending = true;
+  try {
+    await updateSettings();
+  } finally {
+    statusPollPending = false;
+  }
+}, 1000);
 updateSettings();
 const views = [...document.querySelectorAll('.view')];
 const viewButtons = [...document.querySelectorAll('[data-view]')];
