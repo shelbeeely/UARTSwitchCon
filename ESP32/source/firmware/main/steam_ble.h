@@ -11,6 +11,9 @@
 #define STEAM_JINGLE_MAX_MS 15000
 
 #define STEAM_MAP_SIZE 20
+#define STEAM_PROFILE_COUNT 4
+unsigned steam_profile(void);
+esp_err_t steam_select_profile(unsigned profile);
 
 void steam_init(void);
 esp_err_t steam_set_map(const uint8_t *map);

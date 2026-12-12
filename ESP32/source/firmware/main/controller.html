@@ -102,6 +102,21 @@
   </div>
 </div>
 <p id="fullscreen-error" role="status" hidden></p>
+<div class="row">
+<label for="cheat-game">Game</label>
+<select id="cheat-game">
+  <option>Vice City</option>
+  <option>San Andreas</option>
+  <option value="imported">General / Imported</option>
+</select>
+<label id="game-scheme-label" hidden>Control scheme
+  <select id="game-scheme">
+    <option value="modern">Modern</option>
+    <option value="classic">Classic</option>
+  </select>
+</label>
+</div>
+<p id="game-profile-status" role="status"></p>
 <nav class="views" aria-label="Controller views">
   <button type="button" data-view="play" aria-pressed="true">Controller</button>
   <button type="button" data-view="macros" aria-pressed="false">Cheats</button>
@@ -169,12 +184,6 @@
 <section id="macros" class="view panel" aria-label="Game cheats" hidden>
 <button id="refresh-cheats">Update lists from GitHub</button>
 <p id="catalog-status" role="status"></p>
-<label for="cheat-game">Game</label>
-<select id="cheat-game">
-  <option>Vice City</option>
-  <option>San Andreas</option>
-  <option value="imported">Imported sequences</option>
-</select>
 <label for="cheats">Cheat sequence</label>
 <select id="cheats"></select>
 <p id="cheat-group-members"></p>
@@ -264,6 +273,14 @@ If the console asks, press and hold L + R below.</p>
 <details id="steam-mapping">
 <summary>Button mapping</summary>
 <p>Choose a Switch button for each Steam Controller input. Hold a button on the controller to highlight it here.</p>
+<label id="game-context-label" hidden>San Andreas control context
+  <select id="game-context">
+    <option value="foot">On Foot</option>
+    <option value="vehicle">In Vehicle</option>
+    <option value="bmx">BMX</option>
+    <option value="flight">Flight</option>
+  </select>
+</label>
 <form id="steam-map-form">
   <div class="steam-map" id="steam-map-fields"></div>
   <div class="row">
@@ -626,6 +643,12 @@ function parseCheats(text, limit = 50) {
 
 const cheatGame = document.querySelector('#cheat-game');
 const gameKey = 'uartswitchcon.cheat-game';
+const gameScheme = document.querySelector('#game-scheme');
+const gameSchemeLabel = document.querySelector('#game-scheme-label');
+const gameProfileStatus = document.querySelector('#game-profile-status');
+let deviceProfile;
+let changingProfile = false;
+try { if (localStorage.getItem(gameKey + '.scheme') === 'classic') gameScheme.value = 'classic'; } catch {}
 try { cheatGame.value = localStorage.getItem(gameKey) || 'Vice City'; } catch {}
 if (!cheatGame.value) cheatGame.value = 'Vice City';
 
@@ -657,9 +680,10 @@ function renderCheats() {
     const isPinned = pinned.has(pinId(value));
     (isPinned ? favorites : group).append(new Option(name, value));
   }
-  if (game === 'imported') {
-    cheats.forEach((cheat, index) => add(entries, cheat.name, `saved:${index}`));
-  } else {
+  const custom = document.createElement('optgroup');
+  custom.label = 'Imported for this game';
+  cheats.forEach((cheat, index) => add(custom, cheat.name, `saved:${index}`));
+  if (game !== 'imported') {
     builtInCheats.forEach((cheat, index) => {
       if (cheat.name.startsWith(game + ' / ')) {
         add(entries, cheat.name.slice(game.length + 3), `preset:${index}`);
@@ -669,7 +693,7 @@ function renderCheats() {
   cheatGroups.forEach((cheat, index) => {
     if (cheat.game === game) add(groups, cheat.name, `group:${index}`);
   });
-  cheatList.replaceChildren(...[favorites, entries, groups].filter(group => group.children.length));
+  cheatList.replaceChildren(...[favorites, entries, groups, custom].filter(group => group.children.length));
   if ([...cheatList.options].some(option => option.value === selected)) cheatList.value = selected;
   updateCheatButtons();
 }
@@ -687,11 +711,66 @@ pinCheat.addEventListener('click', () => {
   renderCheats();
 });
 
-cheatGame.addEventListener('change', () => {
-  if (cheatRun) releaseAll();
-  try { localStorage.setItem(gameKey, cheatGame.value); } catch {}
+function activeGameProfile() {
+  return cheatGame.value === 'San Andreas' ? (gameScheme.value === 'classic' ? 2 : 3) :
+    cheatGame.value === 'Vice City' ? 1 : 0;
+}
+
+function showGameProfile(profile) {
+  cheatGame.value = profile === 1 ? 'Vice City' : profile >= 2 ? 'San Andreas' : 'imported';
+  if (profile >= 2) gameScheme.value = profile === 2 ? 'classic' : 'modern';
+  gameProfileStatus.textContent = profile >= 2 ? 'Match this scheme in the game’s Controls menu.' : '';
+  refreshGameOptions();
+}
+
+function refreshGameOptions() {
+  gameSchemeLabel.hidden = cheatGame.value !== 'San Andreas';
+  try {
+    localStorage.setItem(gameKey, cheatGame.value);
+    localStorage.setItem(gameKey + '.scheme', gameScheme.value);
+  } catch {}
+  loadGameCheats();
   renderCheats();
-});
+  refreshGameLabels();
+}
+
+async function changeGameProfile() {
+  const requested = activeGameProfile();
+  if (!Number.isInteger(deviceProfile)) {
+    refreshGameOptions();
+    return;
+  }
+  if (mapBusy || macroBusy) {
+    showGameProfile(deviceProfile);
+    gameProfileStatus.textContent = 'Wait for the current save to finish.';
+    return;
+  }
+  if (mapDirty && !confirm('Discard unsaved button mapping changes?')) {
+    showGameProfile(deviceProfile);
+    return;
+  }
+  changingProfile = true;
+  cheatGame.disabled = gameScheme.disabled = true;
+  setProfileEditorState();
+  if (cheatRun) releaseAll();
+  try {
+    await manage('/steam', new Uint8Array([14, requested]));
+    deviceProfile = requested;
+    resetProfileEditors();
+    refreshGameOptions();
+    gameProfileStatus.textContent = requested >= 2 ?
+      'Match this scheme in the game’s Controls menu.' : '';
+  } catch (error) {
+    showGameProfile(deviceProfile);
+    gameProfileStatus.textContent = error.message;
+  } finally {
+    changingProfile = false;
+    cheatGame.disabled = gameScheme.disabled = false;
+    await updateSettings();
+  }
+}
+cheatGame.addEventListener('change', changeGameProfile);
+gameScheme.addEventListener('change', changeGameProfile);
 
 function updateCheatButtons() {
   playCheat.disabled = !cheatList.value;
@@ -705,7 +784,7 @@ function updateCheatButtons() {
 cheatList.addEventListener('change', updateCheatButtons);
 
 function saveCheats(next) {
-  localStorage.setItem(storageKey, next.map(cheat => `${cheat.name}: ${cheat.sequence}`).join('\n'));
+  localStorage.setItem(gameCheatStorageKey(), next.map(cheat => `${cheat.name}: ${cheat.sequence}`).join('\n'));
   cheats = next;
   renderCheats();
 }
@@ -727,12 +806,19 @@ function pause(ms, signal) {
     signal.addEventListener('abort', finish, {once: true});
   });
 }
-try {
-  const saved = localStorage.getItem(storageKey);
-  if (saved) cheats = parseCheats(saved);
-} catch {
-  cheatStatus.textContent = 'Saved sequences could not be loaded.';
+function gameCheatStorageKey() {
+  return cheatGame.value === 'imported' ? storageKey : `${storageKey}.${cheatGame.value}`;
 }
+function loadGameCheats() {
+  cheats = [];
+  try {
+    const saved = localStorage.getItem(gameCheatStorageKey());
+    if (saved) cheats = parseCheats(saved);
+  } catch {
+    cheatStatus.textContent = 'Saved sequences could not be loaded.';
+  }
+}
+loadGameCheats();
 renderCheats();
 const groupDefinitions = [
   ['Vice City', 'Restock and lose the cops', ['Full Health (Instant)', 'Full Body Armor', 'Weapon Set 2', 'Lower Wanted Level']],
@@ -856,9 +942,11 @@ loadCatalog();
 
 document.querySelector('#import-cheats').addEventListener('click', async () => {
   try {
+    const game = cheatGame.value;
     const file = cheatFile.files[0];
     if (file && file.size > 24000) throw new Error('Use a text file smaller than 24 KB.');
     const imported = parseCheats(file ? await file.text() : cheatText.value);
+    if (game !== cheatGame.value) throw new Error('The active game changed. Retry the import.');
     const merged = new Map(cheats.map(cheat => [cheat.name, cheat]));
     for (const cheat of imported) merged.set(cheat.name, cheat);
     const next = [...merged.values()];
@@ -1064,8 +1152,53 @@ let mapDirty = false;
 let mapBusy = false;
 let mapAvailable = false;
 
+const gameContext = document.querySelector('#game-context');
+const gameContextLabel = document.querySelector('#game-context-label');
+// Switch action labels from the San Andreas control screens for each scheme.
+const sanAndreasActions = {
+  classic: {
+    foot: {A:'Attack', B:'Sprint', X:'Enter/exit vehicle', Y:'Jump', ZL:'Previous weapon', L:'Swap weapons/reset camera', ZR:'Next weapon', R:'Enter/exit targeting', L3:'Crouch', R3:'Look behind'},
+    vehicle: {A:'Fire weapon', B:'Accelerate', X:'Enter/exit vehicle', Y:'Brake', ZL:'Look left', ZR:'Look right', R:'Handbrake', L3:'Horn', R3:'Vehicle sub-missions'},
+    bmx: {A:'Fire weapon', B:'Accelerate', X:'Enter/exit vehicle', Y:'Brake', ZL:'Look left', L:'BMX bunny hop', ZR:'Look right', R:'Handbrake', L3:'Ring bell', R3:'Vehicle sub-missions'},
+    flight: {A:'Fire weapon', B:'Flight ascend', X:'Enter/exit vehicle', Y:'Flight descend', ZL:'Steer left', ZR:'Steer right', R:'Flight primary weapon', R3:'Vehicle sub-missions'}
+  },
+  modern: {
+    foot: {A:'Attack', B:'Sprint', X:'Enter/exit vehicle', Y:'Jump', ZL:'Enter/exit targeting', L:'Next weapon', ZR:'Attack', R:'Swap weapons/reset camera', L3:'Crouch', R3:'Look behind'},
+    vehicle: {A:'Look right', B:'Nitro', X:'Enter/exit vehicle', Y:'Look left', ZL:'Brake', L:'Fire weapon', ZR:'Accelerate', R:'Handbrake', L3:'Horn', R3:'Look behind'},
+    bmx: {A:'Fire weapon', B:'Accelerate', X:'Enter/exit vehicle', Y:'Brake', ZL:'Look left', L:'BMX bunny hop', ZR:'Look right', R:'Handbrake', L3:'Ring bell', R3:'Look behind'},
+    flight: {A:'Flight secondary weapon', B:'Flight primary weapon', X:'Enter/exit vehicle', ZL:'Flight descend', L:'Steer left', ZR:'Flight ascend', R:'Steer right', R3:'Look behind'}
+  }
+};
+function refreshGameLabels() {
+  const inSanAndreas = cheatGame.value === 'San Andreas';
+  gameContextLabel.hidden = !inSanAndreas;
+  const labels = inSanAndreas ? sanAndreasActions[gameScheme.value][gameContext.value] : {};
+  steamMapFields.forEach(select => [...select.options].forEach((option, index) => {
+    const button = switchOutputNames[index];
+    option.textContent = labels[button] ? `${button} · ${labels[button]}` : button;
+  }));
+}
+gameContext.addEventListener('change', refreshGameLabels);
+gameSchemeLabel.hidden = cheatGame.value !== 'San Andreas';
+refreshGameLabels();
+
+function setProfileEditorState() {
+  steamMapFields.forEach(field => { field.disabled = true; });
+  steamMapSave.disabled = steamMapReset.disabled = true;
+  macroSave.disabled = macroRemove.disabled = true;
+}
+
+function resetProfileEditors() {
+  mapDirty = false;
+  copiedCheat = undefined;
+  steamMapStatus.textContent = '';
+  macroStatus.textContent = '';
+  macroSequence.value = '';
+  macroButtons.forEach(button => { button.checked = false; });
+}
+
 function showSteamMap(data) {
-  mapAvailable = /^[0-9a-f]{40}$/.test(data.steam_map ?? '');
+  mapAvailable = !changingProfile && /^[0-9a-f]{40}$/.test(data.steam_map ?? '');
   steamMapFields.forEach((field, index) => {
     field.disabled = !mapAvailable || mapBusy;
     field.parentElement.classList.toggle('pressed', Boolean(data.steam_pressed & (1 << index)));
@@ -1130,8 +1263,8 @@ function showSteamMacros() {
   const chord = deviceChords[Number(macroSlot.value)] || 0;
   const current = chord ? steamInputNames.filter((_, index) => chord & (1 << index)).join(' + ') : 'No trigger saved';
   macroCurrent.textContent = current;
-  macroSave.disabled = deviceChords.length !== 4 || macroBusy;
-  macroRemove.disabled = !chord || macroBusy;
+  macroSave.disabled = changingProfile || deviceChords.length !== 4 || macroBusy;
+  macroRemove.disabled = changingProfile || !chord || macroBusy;
 }
 macroSlot.addEventListener('change', () => {
   const chord = deviceChords[Number(macroSlot.value)] || 0;
@@ -1330,6 +1463,11 @@ async function updateSettings() {
     const data = await response.json();
     showSteam(data.steam, data.steam_step);
     showSteamDiagnostics(data);
+    if (!changingProfile && Number.isInteger(data.steam_profile) && data.steam_profile !== deviceProfile) {
+      deviceProfile = data.steam_profile;
+      resetProfileEditors();
+      showGameProfile(deviceProfile);
+    }
     showSteamMap(data);
     deviceChords = Array.isArray(data.steam_macros) ? data.steam_macros : [];
     showSteamMacros();

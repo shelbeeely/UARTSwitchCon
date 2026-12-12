@@ -93,3 +93,10 @@ Steam Controller pairing diagnostics in `GET /status` include `steam_step`, `ste
 Command 10 sets the 20 button bindings in Steam report bit order (bits 0–18, then stick click at bit 22). Outputs 0–19 are unassigned, Y, B, A, X, L, R, ZL, ZR, Minus, Plus, L3, R3, Home, Capture, Up, Down, Right, Left, and trackpad-position D-pad (left trackpad click only). Command 11 restores defaults. The device stores the mapping in NVS. Status includes the mapping as hexadecimal bytes in `steam_map` and held inputs as a bitmask in `steam_pressed`.
 
 Command 12 saves a Steam macro. Send a slot byte (0–3), a three-byte little-endian physical input mask in mapping order, and 5–1000 bytes of normal sequence phases. Command 13 deletes the slot named by its single payload byte. Status publishes the four trigger masks in `steam_macros`, with zero for an empty slot. A held trigger runs once until released.
+
+Command 14 selects the active game profile. Send the profile ID as one byte
+after the command. IDs are 0 for General, 1 for Vice City, 2 for San Andreas
+Classic, and 3 for San Andreas Modern. `steam_profile` in status is the active
+ID. Commands 10–13 edit the active profile. Profile selection, mappings and
+macro bindings persist across reboot. The General profile uses the original
+mapping and macro storage keys.

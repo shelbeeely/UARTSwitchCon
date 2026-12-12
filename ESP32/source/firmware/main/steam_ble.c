@@ -100,15 +100,45 @@ static bool valid_map(const uint8_t *map) {
   return true;
 }
 
-static void load_map(void) {
-  memcpy(button_map, default_map, sizeof(button_map));
-  nvs_handle handle;
-  if (nvs_open("steam_chime", NVS_READONLY, &handle) != ESP_OK) return;
+static unsigned active_profile;
+
+unsigned steam_profile(void) {
+  return active_profile;
+}
+
+static void load_map(unsigned profile) {
   uint8_t map[STEAM_MAP_SIZE];
-  size_t size = sizeof(map);
-  if (nvs_get_blob(handle, "button_map", map, &size) == ESP_OK &&
-      size == sizeof(map) && valid_map(map)) memcpy(button_map, map, sizeof(map));
+  memcpy(map, default_map, sizeof(map));
+  nvs_handle handle;
+  const char key[] = {'m', '0' + profile, 0};
+  if (nvs_open("steam_chime", NVS_READONLY, &handle) == ESP_OK) {
+    uint8_t saved[STEAM_MAP_SIZE];
+    size_t size = sizeof(saved);
+    if (nvs_get_blob(handle, profile ? key : "button_map", saved, &size) == ESP_OK &&
+        size == sizeof(saved) && valid_map(saved)) memcpy(map, saved, sizeof(saved));
+    nvs_close(handle);
+  }
+  portENTER_CRITICAL(&map_lock);
+  memcpy(button_map, map, sizeof(button_map));
+  portEXIT_CRITICAL(&map_lock);
+}
+
+esp_err_t steam_select_profile(unsigned profile) {
+  if (profile >= STEAM_PROFILE_COUNT) return ESP_ERR_INVALID_ARG;
+  if (profile == active_profile) return ESP_OK;
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
+  if (result != ESP_OK) return result;
+  result = nvs_set_u8(handle, "profile", profile);
+  if (result == ESP_OK) result = nvs_commit(handle);
   nvs_close(handle);
+  if (result == ESP_OK) {
+    load_map(profile);
+    active_profile = profile;
+    // Discard a queued report generated under the previous mapping.
+    if (frames) xQueueOverwrite(frames, neutral);
+  }
+  return result;
 }
 
 esp_err_t steam_set_map(const uint8_t *map) {
@@ -117,7 +147,8 @@ esp_err_t steam_set_map(const uint8_t *map) {
   nvs_handle handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
-  result = nvs_set_blob(handle, "button_map", map, STEAM_MAP_SIZE);
+  const char key[] = {'m', '0' + active_profile, 0};
+  result = nvs_set_blob(handle, active_profile ? key : "button_map", map, STEAM_MAP_SIZE);
   if (result == ESP_OK) result = nvs_commit(handle);
   nvs_close(handle);
   if (result == ESP_OK) {
@@ -628,7 +659,15 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
 }
 
 void steam_init(void) {
-  load_map();
+  nvs_handle handle;
+  if (nvs_open("steam_chime", NVS_READONLY, &handle) == ESP_OK) {
+    uint8_t profile;
+    if (nvs_get_u8(handle, "profile", &profile) == ESP_OK && profile < STEAM_PROFILE_COUNT) {
+      active_profile = profile;
+    }
+    nvs_close(handle);
+  }
+  load_map(active_profile);
   frames = xQueueCreate(1, sizeof(neutral));
   if (!frames || esp_ble_gap_register_callback(gap_event) != ESP_OK ||
       esp_ble_gattc_register_callback(gatt_event) != ESP_OK) {

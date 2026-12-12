@@ -219,3 +219,15 @@ part plays on the left. For two parts at a shared tempo, name them Left and
 Right to select the pads, or order the lead (right) first and accompaniment
 (left) second. Ties and rests are supported. Each part supports pitches C3–C6,
 50–4000 ms per note or rest, and up to 96 notes or rests within 15 seconds.
+
+### Game profiles
+
+Use the Game selector to activate General, Vice City, or San Andreas. San
+Andreas can store separate Modern and Classic button maps and macro triggers.
+Match the scheme in the game's Controls menu. In Steam Controller → Button
+mapping, select On Foot, In Vehicle, BMX, or Flight to see the corresponding
+Switch action labels. The context changes the labels. The map belongs to the
+active game and scheme.
+
+The Cheats tab shows built-in and imported sequences for the selected game.
+Existing unassigned imports remain in General / Imported.

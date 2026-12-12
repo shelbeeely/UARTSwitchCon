@@ -82,14 +82,21 @@ static bool decode_macro(steam_macro_t *macro, const uint8_t *body, size_t size)
   return true;
 }
 
-static void load_macros(void) {
+static void macro_key(char key[3], unsigned profile, unsigned slot) {
+  key[0] = '0' + slot;
+  key[1] = profile ? '0' + profile : 0;
+  key[2] = 0;
+}
+
+static void load_macros(unsigned profile, steam_macro_t target[MACRO_SLOTS]) {
   nvs_handle handle;
   if (nvs_open("steam_macros", NVS_READONLY, &handle) != ESP_OK) return;
   for (unsigned slot = 0; slot < MACRO_SLOTS; ++slot) {
-    char key[] = {'0' + slot, 0};
+    char key[3];
+    macro_key(key, profile, slot);
     uint8_t data[3 + MACRO_BYTES];
     size_t size = sizeof(data);
-    if (nvs_get_blob(handle, key, data, &size) == ESP_OK) decode_macro(&macros[slot], data, size);
+    if (nvs_get_blob(handle, key, data, &size) == ESP_OK) decode_macro(&target[slot], data, size);
   }
   nvs_close(handle);
 }
@@ -100,7 +107,8 @@ static esp_err_t save_macro(unsigned slot, const uint8_t *body, size_t size) {
   nvs_handle handle;
   esp_err_t result = nvs_open("steam_macros", NVS_READWRITE, &handle);
   if (result == ESP_OK) {
-    const char key[] = {'0' + slot, 0};
+    char key[3];
+    macro_key(key, steam_profile(), slot);
     result = size ? nvs_set_blob(handle, key, body, size) : nvs_erase_key(handle, key);
     if (!size && result == ESP_ERR_NVS_NOT_FOUND) result = ESP_OK;
     if (result == ESP_OK) result = nvs_commit(handle);
@@ -116,6 +124,29 @@ static esp_err_t save_macro(unsigned slot, const uint8_t *body, size_t size) {
   latched_macros |= 1U << slot;
   xSemaphoreGive(input_lock);
   return ESP_OK;
+}
+
+static esp_err_t select_profile(unsigned profile) {
+  if (profile >= STEAM_PROFILE_COUNT) return ESP_ERR_INVALID_ARG;
+  if (profile == steam_profile()) return ESP_OK;
+  steam_macro_t next[MACRO_SLOTS] = {0};
+  load_macros(profile, next);
+  xSemaphoreTake(input_lock, portMAX_DELAY);
+  const esp_err_t result = steam_select_profile(profile);
+  if (result == ESP_OK) {
+    clear_sequence();
+    const uint8_t neutral[] = {0, 0, 8, 128, 128, 128, 128};
+    xQueueOverwrite(input_queue, neutral);
+    latched_macros = (1U << MACRO_SLOTS) - 1;
+    for (unsigned i = 0; i < MACRO_SLOTS; ++i) {
+      free(macros[i].phases);
+      macros[i] = next[i];
+    }
+  } else {
+    for (unsigned i = 0; i < MACRO_SLOTS; ++i) free(next[i].phases);
+  }
+  xSemaphoreGive(input_lock);
+  return result;
 }
 
 static TimerHandle_t reconnect_timer;
@@ -330,8 +361,8 @@ static esp_err_t steam_control(httpd_req_t *req) {
       (command == 9 && (size <= 1 || size > 1 + STEAM_JINGLE_MAX_BYTES)) ||
       (command == 10 && size != 1 + STEAM_MAP_SIZE) ||
       (command == 12 && size <= 5) ||
-      (command == 13 && size != 2) ||
-      (command != 0 && command != 9 && command != 10 && command != 12 && command != 13 && size != 1)) {
+      ((command == 13 || command == 14) && size != 2) ||
+      (command != 0 && command != 9 && command != 10 && command != 12 && command != 13 && command != 14 && size != 1)) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Steam Controller payload");
   }
   esp_err_t result = ESP_OK;
@@ -350,6 +381,7 @@ static esp_err_t steam_control(httpd_req_t *req) {
     case 11: result = steam_set_map(NULL); break;
     case 12: result = save_macro(body[1], body + 2, size - 2); break;
     case 13: result = save_macro(body[1], NULL, 0); break;
+    case 14: result = select_profile(body[1]); break;
     default: result = ESP_ERR_INVALID_ARG; break;
   }
   if (result != ESP_OK) {
@@ -387,14 +419,14 @@ static esp_err_t network_status(httpd_req_t *req) {
   mapping[2 * STEAM_MAP_SIZE] = 0;
   char response[768];
   snprintf(response, sizeof(response),
-           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u]}",
+           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_profile\":%u}",
            ip, hostname, saved ? "true" : "false",
            esp_ota_get_app_description()->version,
            phone_switch_connected() ? "true" : "false",
            sequence_active ? "true" : "false", steam_status(),
            steam_rumble_enabled() ? "true" : "false",
            steam_jingle_autoplay() ? "true" : "false", steam_jingle_custom() ? "true" : "false",
-           steam.step, steam.issue, steam.advertisements, steam.rssi, mapping, pressed, chords[0], chords[1], chords[2], chords[3]);
+           steam.step, steam.issue, steam.advertisements, steam.rssi, mapping, pressed, chords[0], chords[1], chords[2], chords[3], steam_profile());
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_type(req, "application/json");
   return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
@@ -515,7 +547,7 @@ static esp_err_t install_update(httpd_req_t *req) {
 void phone_start(void) {
   input_queue = xQueueCreate(1, 7);
   input_lock = xSemaphoreCreateMutex();
-  load_macros();
+  load_macros(steam_profile(), macros);
   reconnect_timer = xTimerCreate("join-wifi", pdMS_TO_TICKS(4000), pdFALSE, NULL, reconnect);
   if (!input_queue || !input_lock || !reconnect_timer) return;
   tcpip_adapter_init();
