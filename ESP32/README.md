@@ -246,3 +246,17 @@ without the browser. Short left/right haptics indicate General/Vice City.
 Long left/right haptics indicate San Andreas Classic/Modern. The tab can
 export, restore, or copy an active profile's button mapping, trackpad tuning
 and four macro slots.
+
+Use **Forget Steam Controller** to remove the remembered BLE peer and its
+local bond, or **Reconnect now** to scan for it on demand. Pausing automatic
+reconnect skips future background scans until resumed or rebooted. The input
+monitor shows the physical button, its mapped Switch output, and the latest
+report accepted for submission by the Switch HID stack.
+
+The left pad supports click or touch D-pad and left-stick emulation. The
+right pad supports an absolute right stick, relative trackball movement,
+or a touch D-pad. Trackball mode derives stick deflection from swipe speed
+and decays back to center. Touch and click feedback has a per-profile
+strength setting. Switch HD Rumble is translated independently per side
+using the dominant encoded band for each actuator. The strength control
+limits pulse duration on the Steam Controller.

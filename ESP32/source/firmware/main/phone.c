@@ -206,14 +206,15 @@ static void profile_worker(void *unused) {
 }
 
 static esp_err_t export_profile(httpd_req_t *req) {
-  const size_t capacity = 1 + STEAM_MAP_SIZE + 3 + MACRO_SLOTS * (5 + MACRO_BYTES);
+  const size_t capacity = 1 + STEAM_MAP_SIZE + 6 + MACRO_SLOTS * (5 + MACRO_BYTES);
   uint8_t *data = malloc(capacity);
   if (!data) return ESP_ERR_NO_MEM;
-  data[0] = 1;
+  data[0] = 2;
   steam_map_status(data + 1);
   unsigned ignored;
   steam_trackpad_status(data + 1 + STEAM_MAP_SIZE, &ignored);
-  size_t end = 1 + STEAM_MAP_SIZE + 3;
+  steam_pad_modes(data + 1 + STEAM_MAP_SIZE + 3);
+  size_t end = 1 + STEAM_MAP_SIZE + 6;
   xSemaphoreTake(input_lock, portMAX_DELAY);
   for (unsigned i = 0; i < MACRO_SLOTS; ++i) {
     const steam_macro_t *macro = &macros[i];
@@ -233,7 +234,7 @@ static esp_err_t export_profile(httpd_req_t *req) {
 }
 
 static esp_err_t restore_profile(const uint8_t *data, size_t size) {
-  if (size < 25 + 5 * MACRO_SLOTS || data[0] >= STEAM_PROFILE_COUNT || data[1] != 1) {
+  if (size < 25 + 5 * MACRO_SLOTS || data[0] >= STEAM_PROFILE_COUNT || (data[1] != 1 && data[1] != 2)) {
     return ESP_ERR_INVALID_ARG;
   }
   const uint8_t *map = data + 2;
@@ -243,7 +244,15 @@ static esp_err_t restore_profile(const uint8_t *data, size_t size) {
   }
   if (tune[0] < 25 || tune[0] > 200 || tune[1] > 35 || tune[2] > 1) return ESP_ERR_INVALID_ARG;
   size_t offsets[MACRO_SLOTS], lengths[MACRO_SLOTS];
+  const uint8_t default_modes[3] = {0};
+  const uint8_t *modes = default_modes;
   size_t offset = 25;
+  if (data[1] == 2) {
+    if (size < offset + 3 + 5 * MACRO_SLOTS ||
+        tune[3] > 2 || tune[4] > 2 || tune[5] > 100) return ESP_ERR_INVALID_ARG;
+    modes = tune + 3;
+    offset += 3;
+  }
   for (unsigned slot = 0; slot < MACRO_SLOTS; ++slot) {
     if (size - offset < 5) return ESP_ERR_INVALID_ARG;
     const size_t phases = data[offset] | ((size_t)data[offset + 1] << 8);
@@ -260,6 +269,7 @@ static esp_err_t restore_profile(const uint8_t *data, size_t size) {
   esp_err_t result = select_profile(data[0]);
   if (result == ESP_OK) result = steam_set_map(map);
   if (result == ESP_OK) result = steam_set_trackpad(tune);
+  if (result == ESP_OK) result = steam_set_pad_modes(modes);
   for (unsigned slot = 0; slot < MACRO_SLOTS && result == ESP_OK; ++slot) {
     result = save_macro(slot, data + offsets[slot], lengths[slot]);
   }
@@ -270,6 +280,7 @@ static TimerHandle_t reconnect_timer;
 static char hostname[24] = "uartswitchcon";
 
 bool phone_switch_connected(void);
+int phone_switch_report(unsigned *buttons);
 esp_err_t phone_pair_switch(void);
 
 static bool read_body(httpd_req_t *req, void *body, size_t size) {
@@ -481,7 +492,7 @@ static esp_err_t api_info(httpd_req_t *req) {
 
 static esp_err_t steam_control(httpd_req_t *req) {
   const size_t size = req->content_len;
-  if (!management_request(req) || !size || size > 26 + MACRO_SLOTS * (5 + MACRO_BYTES)) {
+  if (!management_request(req) || !size || size > 29 + MACRO_SLOTS * (5 + MACRO_BYTES)) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Steam Controller request");
   }
   uint8_t command;
@@ -513,7 +524,10 @@ static esp_err_t steam_control(httpd_req_t *req) {
       ((command == 13 || command == 14) && size != 2) ||
       (command == 15 && size != 4) ||
       (command == 16 && size != 5) ||
-      (command != 0 && command != 9 && command != 10 && command != 12 && command != 13 && command != 14 && command != 15 && command != 16 && size != 1)) {
+      (command == 21 && size != 2) ||
+      (command == 22 && size != 4) ||
+      (command == 23 && size != 2) ||
+      (command != 0 && command != 9 && command != 10 && command != 12 && command != 13 && command != 14 && command != 15 && command != 16 && command != 21 && command != 22 && command != 23 && size != 1)) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Steam Controller payload");
   }
   xSemaphoreTake(profile_lock, portMAX_DELAY);
@@ -542,6 +556,14 @@ static esp_err_t steam_control(httpd_req_t *req) {
     case 14: result = select_profile(body[1]); break;
     case 15: result = steam_set_trackpad(body + 1); break;
     case 16: result = save_shortcut(body + 1); break;
+    case 19: result = steam_forget_peer(); break;
+    case 20: result = steam_reconnect_now(); break;
+    case 21:
+      if (body[1] > 1) result = ESP_ERR_INVALID_ARG;
+      else steam_pause_reconnect(body[1] != 0);
+      break;
+    case 22: result = steam_set_pad_modes(body + 1); break;
+    case 23: result = steam_set_rumble_gain(body[1]); break;
     default: result = ESP_ERR_INVALID_ARG; break;
   }
   xSemaphoreGive(profile_lock);
@@ -583,9 +605,13 @@ static esp_err_t network_status(httpd_req_t *req) {
   uint8_t trackpad[3];
   unsigned position;
   steam_trackpad_status(trackpad, &position);
-  char response[900];
+  uint8_t modes[3];
+  steam_pad_modes(modes);
+  unsigned switch_buttons;
+  const int switch_age = phone_switch_report(&switch_buttons);
+  char response[1200];
   snprintf(response, sizeof(response),
-           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u}",
+           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u,\"steam_has_peer\":%s,\"steam_paused\":%s,\"steam_input_ms\":%d,\"switch_report_ms\":%d,\"switch_buttons\":%u,\"steam_pad_modes\":[%u,%u,%u],\"steam_rumble_gain\":%u}",
            ip, hostname, saved ? "true" : "false",
            esp_ota_get_app_description()->version,
            phone_switch_connected() ? "true" : "false",
@@ -594,7 +620,10 @@ static esp_err_t network_status(httpd_req_t *req) {
            steam_jingle_autoplay() ? "true" : "false", steam_jingle_custom() ? "true" : "false",
            steam.step, steam.issue, steam.advertisements, steam.rssi, mapping, pressed, chords[0], chords[1], chords[2], chords[3], steam_profile(),
            (unsigned)trackpad[0], (unsigned)trackpad[1], (unsigned)trackpad[2],
-           position & 255, position >> 8, cycle_profiles, cycle_chord);
+           position & 255, position >> 8, cycle_profiles, cycle_chord,
+           steam_has_peer() ? "true" : "false", steam_reconnect_paused() ? "true" : "false",
+           steam_input_age(), switch_age, switch_buttons,
+           (unsigned)modes[0], (unsigned)modes[1], (unsigned)modes[2], steam_rumble_gain());
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_type(req, "application/json");
   return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);

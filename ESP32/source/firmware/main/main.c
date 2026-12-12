@@ -217,6 +217,16 @@ static void pairing_button_task(void *arg) {
 }
 
 void phone_start(void);
+static volatile uint32_t last_switch_buttons;
+static volatile TickType_t last_switch_report_at;
+static volatile bool switch_report_seen;
+
+int phone_switch_report(unsigned *buttons) {
+  *buttons = last_switch_buttons;
+  if (!switch_report_seen || !connected) return -1;
+  return (int)((xTaskGetTickCount() - last_switch_report_at) * portTICK_PERIOD_MS);
+}
+
 bool phone_read(uint8_t input[7]);
 #endif
 
@@ -684,8 +694,15 @@ void send_buttons() {
 #endif
   if (reports_enabled && (paired || connected)) {
     // ESP_LOGI("AAAAAAAA", "AAAAAA");
-    esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x30,
-                               sizeof(report30), report30);
+    const esp_err_t result = esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x30,
+                                                        sizeof(report30), report30);
+#ifdef UARTSWITCHCON_PHONE
+    if (result == ESP_OK) {
+      last_switch_buttons = report30[2] | ((uint32_t)report30[3] << 8) | ((uint32_t)report30[4] << 16);
+      last_switch_report_at = xTaskGetTickCount();
+      switch_report_seen = true;
+    }
+#endif
     send_byte_(RESP_USB_ACK);
     vTaskDelay(15);
   } else {
@@ -967,6 +984,9 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
       ESP_LOGI(TAG, "connecting");
       break;
     case ESP_HIDD_CONN_STATE_DISCONNECTED:
+#ifdef UARTSWITCHCON_PHONE
+      switch_report_seen = false;
+#endif
       ESP_LOGI(TAG, "disconnected from %02x:%02x:%02x:%02x:%02x:%02x",
                bd_addr[0], bd_addr[1], bd_addr[2], bd_addr[3], bd_addr[4],
                bd_addr[5]);

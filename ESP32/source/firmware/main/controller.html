@@ -269,7 +269,20 @@ If the console asks, press and hold L + R below.</p>
 </div>
 <div class="row">
   <button type="button" id="steam-pair">Pair Steam Controller</button>
+  <button type="button" id="steam-reconnect" disabled>Reconnect now</button>
+  <button type="button" id="steam-forget" disabled>Forget Steam Controller</button>
 </div>
+</details>
+<details open>
+<summary>Connection and input monitor</summary>
+<label><input type="checkbox" id="steam-pause"> Pause automatic reconnect</label>
+<p id="steam-recovery-status" role="status"></p>
+<dl class="input-monitor">
+  <div><dt>Steam Controller → PiShock</dt><dd id="steam-link-monitor"></dd></div>
+  <div><dt>PiShock → Switch</dt><dd id="switch-link-monitor"></dd></div>
+  <div><dt>Physical input → mapped button</dt><dd id="steam-route-monitor"></dd></div>
+  <div><dt>Latest Switch report</dt><dd id="switch-button-monitor"></dd></div>
+</dl>
 </details>
 <details id="steam-mapping">
 <summary>Button mapping</summary>
@@ -320,8 +333,15 @@ If the console asks, press and hold L + R below.</p>
 <ol id="steam-macro-preview-list" hidden></ol>
 </details>
 <details>
-<summary>Right trackpad</summary>
+<summary>Trackpads</summary>
 <form id="steam-trackpad-form">
+  <label>Left pad mode
+    <select id="steam-left-mode"><option value="0">D-pad on click</option><option value="1">D-pad on touch</option><option value="2">Left stick on touch</option></select>
+  </label>
+  <label>Right pad mode
+    <select id="steam-right-mode"><option value="0">Right stick</option><option value="1">Trackball camera</option><option value="2">D-pad on touch</option></select>
+  </label>
+  <label>Touch and click feedback (%) <input id="steam-pad-feedback" type="number" min="0" max="100" required></label>
   <label>Sensitivity (%) <input id="steam-pad-gain" type="number" min="25" max="200" required></label>
   <label>Dead zone (%) <input id="steam-pad-dead" type="number" min="0" max="35" required></label>
   <label><input id="steam-pad-invert" type="checkbox"> Invert vertical look</label>
@@ -360,7 +380,12 @@ If the console asks, press and hold L + R below.</p>
   <button type="button" id="steam-left" disabled>Test left haptic</button>
   <button type="button" id="steam-right" disabled>Test right haptic</button>
 </div>
-<label><input id="steam-rumble" type="checkbox"> Relay Switch rumble to Steam Controller</label>
+<label><input id="steam-rumble" type="checkbox"> Translate Switch HD Rumble to Steam Controller</label>
+<form id="steam-rumble-form">
+  <label>Rumble strength (%) <input id="steam-rumble-gain" type="number" min="0" max="100" required></label>
+  <button type="submit">Save rumble strength</button>
+</form>
+<p id="steam-rumble-status" role="status"></p>
 <h3>Connection chime</h3>
 <p id="chime-score">Dragonborn – Optimized Connection Chime</p>
 <label><input id="chime-auto" type="checkbox" checked> Play when the Steam Controller connects</label>
@@ -1371,7 +1396,73 @@ macroForm.addEventListener('submit', event => {
 });
 macroRemove.addEventListener('click', () => submitSteamMacro(true));
 
+const steamReconnect = document.querySelector('#steam-reconnect');
+const steamForget = document.querySelector('#steam-forget');
+const steamPause = document.querySelector('#steam-pause');
+const recoveryStatus = document.querySelector('#steam-recovery-status');
+const rumbleForm = document.querySelector('#steam-rumble-form');
+const rumbleGain = document.querySelector('#steam-rumble-gain');
+const rumbleStatus = document.querySelector('#steam-rumble-status');
+let recoveryBusy = false;
+let rumbleDirty = false;
+let currentMap = '';
+
+function describeAge(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return 'no reports yet';
+  return ms < 1000 ? `${ms} ms ago` : `${(ms / 1000).toFixed(1)} s ago`;
+}
+function showLinkMonitor(data) {
+  steamReconnect.disabled = recoveryBusy || !data.steam_has_peer;
+  steamForget.disabled = recoveryBusy || !data.steam_has_peer;
+  if (!recoveryBusy) steamPause.checked = Boolean(data.steam_paused);
+  if (!rumbleDirty && Number.isInteger(data.steam_rumble_gain)) rumbleGain.value = data.steam_rumble_gain;
+  document.querySelector('#steam-link-monitor').textContent =
+    `${data.steam === 'ready' ? 'Connected' : steamLabels[data.steam] || 'Disconnected'} · last input ${describeAge(data.steam_input_ms)}`;
+  document.querySelector('#switch-link-monitor').textContent =
+    `${data.paired ? 'Connected' : 'Disconnected'} · report submitted ${describeAge(data.switch_report_ms)}`;
+  currentMap = data.steam_map || '';
+  const routes = steamInputNames.flatMap((input, index) => {
+    if (!(data.steam_pressed & (1 << index))) return [];
+    const output = Number.parseInt(currentMap.slice(2 * index, 2 * index + 2), 16);
+    return [`${input} → ${switchOutputNames[output] || 'Unassigned'}`];
+  });
+  document.querySelector('#steam-route-monitor').textContent = routes.join(' · ') || 'Hold a controller button to test it.';
+  const bits = [
+    'Y', 'X', 'B', 'A', '', '', 'R', 'ZR', '−', '+', 'R3', 'L3', 'Home', 'Capture', '', '',
+    'D-pad down', 'D-pad up', 'D-pad right', 'D-pad left', '', '', 'L', 'ZL'
+  ];
+  const outgoing = bits.filter((name, index) => name && (data.switch_buttons & (1 << index)));
+  document.querySelector('#switch-button-monitor').textContent =
+    data.switch_report_ms >= 0 ? outgoing.join(' + ') || 'Neutral' : 'No report submitted';
+}
+async function recoveryAction(bytes, message) {
+  if (recoveryBusy) return;
+  recoveryBusy = true;
+  try { await profileTool(bytes, recoveryStatus, message); }
+  finally {
+    recoveryBusy = false;
+    await updateSettings();
+  }
+}
+steamReconnect.addEventListener('click', () => recoveryAction([20], 'Looking for the saved controller.'));
+steamForget.addEventListener('click', () => {
+  if (confirm('Forget this Steam Controller and disconnect it?')) {
+    recoveryAction([19], 'Steam Controller forgotten. Pair again with Y + Steam.');
+  }
+});
+steamPause.addEventListener('change', () => recoveryAction([21, Number(steamPause.checked)],
+  steamPause.checked ? 'Automatic retries paused.' : 'Automatic retries enabled.'));
+rumbleForm.addEventListener('input', () => { rumbleDirty = true; });
+rumbleForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (await profileTool([23, Number(rumbleGain.value)], rumbleStatus, 'Rumble strength saved.')) rumbleDirty = false;
+  await updateSettings();
+});
+
 const trackpadForm = document.querySelector('#steam-trackpad-form');
+const trackpadLeftMode = document.querySelector('#steam-left-mode');
+const trackpadRightMode = document.querySelector('#steam-right-mode');
+const trackpadFeedback = document.querySelector('#steam-pad-feedback');
 const trackpadGain = document.querySelector('#steam-pad-gain');
 const trackpadDead = document.querySelector('#steam-pad-dead');
 const trackpadInvert = document.querySelector('#steam-pad-invert');
@@ -1415,7 +1506,9 @@ trackpadForm.addEventListener('submit', async event => {
   const saved = await profileTool(
     [15, Number(trackpadGain.value), Number(trackpadDead.value), Number(trackpadInvert.checked)],
     trackpadStatus, 'Trackpad settings saved.');
-  if (saved) trackpadDirty = false;
+  if (saved && await profileTool(
+    [22, Number(trackpadLeftMode.value), Number(trackpadRightMode.value), Number(trackpadFeedback.value)],
+    trackpadStatus, 'Trackpad modes and feedback saved.')) trackpadDirty = false;
   await updateSettings();
 });
 cycleForm.addEventListener('change', () => { cycleDirty = true; });
@@ -1445,6 +1538,11 @@ function showProfileTools(data) {
       trackpadInvert.checked = Boolean(data.steam_trackpad[2]);
     }
     trackpadPosition.textContent = `Live right stick · X ${data.steam_trackpad_xy[0] - 128} / Y ${128 - data.steam_trackpad_xy[1]}`;
+  }
+  if (!trackpadDirty && Array.isArray(data.steam_pad_modes)) {
+    trackpadLeftMode.value = data.steam_pad_modes[0];
+    trackpadRightMode.value = data.steam_pad_modes[1];
+    trackpadFeedback.value = data.steam_pad_modes[2];
   }
   cycleMask = data.steam_cycle_chord || 0;
   if (!cycleDirty) {
@@ -1530,9 +1628,13 @@ async function readProfileBackup() {
   });
   if (!response.ok) throw new Error(await response.text());
   const data = new Uint8Array(await response.arrayBuffer());
-  if (data[0] !== 1 || data.length < 44) throw new Error('Unknown profile backup format.');
-  const backup = {version: 1, map: [...data.slice(1, 21)], trackpad: [...data.slice(21, 24)], macros: []};
+  if (![1, 2].includes(data[0]) || data.length < (data[0] === 2 ? 47 : 44)) throw new Error('Unknown profile backup format.');
+  const backup = {version: data[0], map: [...data.slice(1, 21)], trackpad: [...data.slice(21, 24)], macros: []};
   let index = 24;
+  if (backup.version === 2) {
+    backup.pads = [...data.slice(24, 27)];
+    index = 27;
+  }
   for (let slot = 0; slot < 4; slot++) {
     const size = data[index++] + 256 * data[index++];
     const chord = data[index++] | data[index++] << 8 | data[index++] << 16;
@@ -1546,7 +1648,9 @@ async function readProfileBackup() {
 function validateBackup(backup) {
   const integers = (items, count, max) => Array.isArray(items) && items.length === count &&
     items.every(value => Number.isInteger(value) && value >= 0 && value <= max);
-  if (backup?.version !== 1 || !integers(backup.map, 20, 19) ||
+  if (![1, 2].includes(backup?.version) ||
+      (backup.version === 2 && (!integers(backup.pads, 3, 100) || backup.pads[0] > 2 || backup.pads[1] > 2)) ||
+      !integers(backup.map, 20, 19) ||
       backup.map.some((value, index) => value === 19 && index !== 17) ||
       !integers(backup.trackpad, 3, 200) || backup.trackpad[0] < 25 ||
       backup.trackpad[1] > 35 || backup.trackpad[2] > 1 ||
@@ -1572,7 +1676,8 @@ function validateBackup(backup) {
 async function restoreProfileBackup(backup, target) {
   validateBackup(backup);
   if (!Number.isInteger(target) || target < 0 || target > 3) throw new Error('Select a target profile.');
-  const body = [18, target, 1, ...backup.map, ...backup.trackpad];
+  const body = [18, target, backup.version, ...backup.map, ...backup.trackpad];
+  if (backup.version === 2) body.push(...backup.pads);
   for (const {chord, phases} of backup.macros) {
     body.push(phases.length & 255, phases.length >> 8, chord & 255, (chord >> 8) & 255, chord >> 16, ...phases);
   }
@@ -1785,6 +1890,7 @@ async function updateSettings() {
     deviceChords = Array.isArray(data.steam_macros) ? data.steam_macros : [];
     showSteamMacros();
     showProfileTools(data);
+    showLinkMonitor(data);
     steamRumble.checked = Boolean(data.steam_rumble);
     chimeAuto.checked = Boolean(data.steam_chime_auto);
     chimePreview.disabled = data.steam !== 'ready';
