@@ -101,6 +101,37 @@ static bool valid_map(const uint8_t *map) {
 }
 
 static unsigned active_profile;
+// Gain percentage, dead zone percentage, invert Y.
+static uint8_t trackpad_settings[3] = {100, 5, 0};
+static volatile uint16_t trackpad_position = 0x8080;
+
+static bool valid_trackpad(const uint8_t *settings) {
+  return settings[0] >= 25 && settings[0] <= 200 && settings[1] <= 35 && settings[2] <= 1;
+}
+
+void steam_trackpad_status(uint8_t settings[3], unsigned *position) {
+  portENTER_CRITICAL(&map_lock);
+  memcpy(settings, trackpad_settings, 3);
+  *position = trackpad_position;
+  portEXIT_CRITICAL(&map_lock);
+}
+
+esp_err_t steam_set_trackpad(const uint8_t settings[3]) {
+  if (!valid_trackpad(settings)) return ESP_ERR_INVALID_ARG;
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
+  if (result != ESP_OK) return result;
+  const char key[] = {'t', '0' + active_profile, 0};
+  result = nvs_set_blob(handle, key, settings, 3);
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  if (result == ESP_OK) {
+    portENTER_CRITICAL(&map_lock);
+    memcpy(trackpad_settings, settings, 3);
+    portEXIT_CRITICAL(&map_lock);
+  }
+  return result;
+}
 
 unsigned steam_profile(void) {
   return active_profile;
@@ -109,6 +140,7 @@ unsigned steam_profile(void) {
 static void load_map(unsigned profile) {
   uint8_t map[STEAM_MAP_SIZE];
   memcpy(map, default_map, sizeof(map));
+  uint8_t settings[3] = {100, 5, 0};
   nvs_handle handle;
   const char key[] = {'m', '0' + profile, 0};
   if (nvs_open("steam_chime", NVS_READONLY, &handle) == ESP_OK) {
@@ -116,10 +148,16 @@ static void load_map(unsigned profile) {
     size_t size = sizeof(saved);
     if (nvs_get_blob(handle, profile ? key : "button_map", saved, &size) == ESP_OK &&
         size == sizeof(saved) && valid_map(saved)) memcpy(map, saved, sizeof(saved));
+    const char tune_key[] = {'t', '0' + profile, 0};
+    size = 3;
+    if (nvs_get_blob(handle, tune_key, saved, &size) == ESP_OK &&
+        size == 3 && valid_trackpad(saved)) memcpy(settings, saved, 3);
     nvs_close(handle);
   }
   portENTER_CRITICAL(&map_lock);
   memcpy(button_map, map, sizeof(button_map));
+  memcpy(trackpad_settings, settings, 3);
+  trackpad_position = 0x8080;
   portEXIT_CRITICAL(&map_lock);
 }
 
@@ -169,6 +207,17 @@ uint32_t steam_map_status(uint8_t map[STEAM_MAP_SIZE]) {
   return state == READY ? (raw & 0x7ffff) | ((raw & 0x400000) >> 3) : 0;
 }
 
+static uint8_t trackpad_axis(int16_t value, unsigned gain, unsigned dead_zone, bool invert) {
+  int magnitude = value < 0 ? -(int)value : value;
+  const int threshold = 32767 * dead_zone / 100;
+  if (magnitude <= threshold) return 128;
+  magnitude = (magnitude - threshold) * (int)gain / 100;
+  int output = magnitude * 128 / (32767 - threshold);
+  if ((value < 0) != invert) output = -output;
+  output += 128;
+  return output < 0 ? 0 : output > 255 ? 255 : output;
+}
+
 static void emit_frame(void) {
   uint8_t map[STEAM_MAP_SIZE];
   const uint32_t pressed = steam_map_status(map);
@@ -191,9 +240,13 @@ static void emit_frame(void) {
   frame[3] = axis(lx, false);
   frame[4] = axis(ly, true);
   if (buttons & 0x100000) {
-    frame[5] = axis(rx, false);
-    frame[6] = axis(ry, true);
+    uint8_t settings[3];
+    unsigned unused;
+    steam_trackpad_status(settings, &unused);
+    frame[5] = trackpad_axis(rx, settings[0], settings[1], false);
+    frame[6] = trackpad_axis(ry, settings[0], settings[1], !settings[2]);
   }
+  trackpad_position = frame[5] | ((uint16_t)frame[6] << 8);
   xQueueOverwrite(frames, frame);
 }
 
@@ -409,6 +462,15 @@ esp_err_t steam_pulse(unsigned pad) {
   return feature(command, sizeof(command));
 }
 
+void steam_profile_cue(unsigned profile) {
+  if (state != READY || jingle_playing || profile >= STEAM_PROFILE_COUNT) return;
+  // Left/right combined with a short/long pulse gives four recognizable signals.
+  const uint8_t pad = profile & 1;
+  const uint8_t repeats = profile & 2 ? 105 : 35;
+  uint8_t command[] = {0x8f, 8, pad, 0xf4, 1, 0xf4, 1, repeats, 0, 0};
+  feature(command, sizeof(command));
+}
+
 void steam_enable_rumble(bool enabled) {
   forward_rumble = enabled;
 }
@@ -444,6 +506,7 @@ static void reset_link(steam_state_t next) {
   buttons = 0;
   lx = ly = px = py = rx = ry = 0;
   next_segment = 0;
+  trackpad_position = 0x8080;
   xQueueOverwrite(frames, neutral);
 }
 
@@ -712,7 +775,6 @@ static esp_err_t start_scan(bool reconnect, const uint8_t *address) {
     extend_manual_scan = true;
     advertisements = 0;
     match_rssi = 127;
-    last_issue = "";
     portEXIT_CRITICAL(&scan_lock);
     return ESP_OK;
   }
@@ -727,7 +789,6 @@ static esp_err_t start_scan(bool reconnect, const uint8_t *address) {
   extend_manual_scan = false;
   advertisements = 0;
   match_rssi = 127;
-  if (!reconnect) last_issue = "";
   state = SCANNING;
   portEXIT_CRITICAL(&scan_lock);
 

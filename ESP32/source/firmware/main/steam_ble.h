@@ -13,6 +13,9 @@
 #define STEAM_MAP_SIZE 20
 #define STEAM_PROFILE_COUNT 4
 unsigned steam_profile(void);
+void steam_profile_cue(unsigned profile);
+void steam_trackpad_status(uint8_t settings[3], unsigned *position);
+esp_err_t steam_set_trackpad(const uint8_t settings[3]);
 esp_err_t steam_select_profile(unsigned profile);
 
 void steam_init(void);
