@@ -1024,7 +1024,7 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
         const bool extend = extend_manual_scan;
         extend_manual_scan = false;
         if (!extend) {
-          if (!reconnect_scan && !browse_scan) last_issue = advertisements ? "no_match" : "no_advertisements";
+          if (!browse_scan) last_issue = advertisements ? "no_match" : "no_advertisements";
           state = reconnect_scan || browse_scan ? IDLE : NOT_FOUND;
         }
         portEXIT_CRITICAL(&scan_lock);
@@ -1054,9 +1054,13 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
       }
       const bool saved_match = reconnect_scan &&
           !memcmp(remembered_peer, param->scan_rst.bda, sizeof(remembered_peer));
-      const bool match = manual_target ?
-          !memcmp(manual_peer, param->scan_rst.bda, sizeof(manual_peer)) : steam_name || saved_match;
+      const esp_ble_evt_type_t adv_type = param->scan_rst.ble_evt_type;
+      const bool connectable = adv_type == ESP_BLE_EVT_CONN_ADV ||
+          adv_type == ESP_BLE_EVT_CONN_DIR_ADV || adv_type == ESP_BLE_EVT_SCAN_RSP;
+      const bool match = connectable && (reconnect_scan ? saved_match : manual_target ?
+          !memcmp(manual_peer, param->scan_rst.bda, sizeof(manual_peer)) : steam_name);
       if (match) {
+        last_issue = "";
         match_rssi = param->scan_rst.rssi;
         memcpy(peer, param->scan_rst.bda, sizeof(peer));
         opening_type = param->scan_rst.ble_addr_type;
@@ -1069,7 +1073,7 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
     }
     case ESP_GAP_BLE_SEC_REQ_EVT:
       esp_ble_gap_security_rsp(param->ble_security.ble_req.bd_addr,
-          (state == CONFIGURING || state == READY) &&
+          (state == CONNECTING || state == CONFIGURING || state == READY) &&
           !memcmp(peer, param->ble_security.ble_req.bd_addr, sizeof(peer)));
       break;
     default:
@@ -1172,8 +1176,9 @@ static esp_err_t start_scan(bool reconnect, const uint8_t *address, bool browse)
   esp_ble_scan_params_t scan = {
     .scan_type = BLE_SCAN_TYPE_ACTIVE,
     .own_addr_type = BLE_ADDR_TYPE_PUBLIC,
-    .scan_filter_policy = BLE_SCAN_FILTER_ALLOW_ALL,
-    .scan_interval = reconnect ? 0x100 : 0x70,
+    // The saved controller can advertise directly to a private PiShock address.
+    .scan_filter_policy = reconnect ? BLE_SCAN_FILTER_ALLOW_UND_RPA_DIR : BLE_SCAN_FILTER_ALLOW_ALL,
+    .scan_interval = 0x70,
     .scan_window = 0x32,
     .scan_duplicate = BLE_SCAN_DUPLICATE_DISABLE,
   };
