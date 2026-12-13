@@ -534,6 +534,18 @@ If the console asks, press and hold L + R below.</p>
 <button type="button" id="steam-copy">Copy profile</button>
 <p id="steam-profile-tools-status" role="status"></p>
 </details>
+<details id="steam-gyro-aim" hidden>
+<summary>Gyro aim</summary>
+<form id="steam-gyro-aim-form">
+  <label><input id="steam-gyro-enable" type="checkbox"> Aim with a soft left trigger pull</label>
+  <label>Sensitivity (%) <input id="steam-gyro-gain" type="number" min="25" max="200" value="100" required></label>
+  <label><input id="steam-gyro-invert-x" type="checkbox"> Invert horizontal gyro</label>
+  <label><input id="steam-gyro-invert-y" type="checkbox"> Invert vertical gyro</label>
+  <button type="submit">Save gyro aim</button>
+</form>
+<p>Hold a soft pull and turn the controller to move the camera. A full click still sends your mapped trigger button.</p>
+<p id="steam-gyro-status" role="status"></p>
+</details>
 <details>
 <summary>Hardware telemetry</summary>
 <p id="steam-battery-reading">Battery reading unavailable</p>
@@ -1709,12 +1721,54 @@ steamMotionMode.addEventListener('change', async () => {
   }
 });
 
+const gyroAimPanel = document.querySelector('#steam-gyro-aim');
+const gyroAimForm = document.querySelector('#steam-gyro-aim-form');
+const gyroEnable = document.querySelector('#steam-gyro-enable');
+const gyroGain = document.querySelector('#steam-gyro-gain');
+const gyroInvertX = document.querySelector('#steam-gyro-invert-x');
+const gyroInvertY = document.querySelector('#steam-gyro-invert-y');
+const gyroStatus = document.querySelector('#steam-gyro-status');
+let gyroDirty = false;
+let gyroSaving = false;
+gyroAimForm.addEventListener('input', () => { gyroDirty = true; });
+gyroAimForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  gyroSaving = true;
+  const fields = [...gyroAimForm.elements];
+  const body = new Uint8Array([31, gyroEnable.checked ? gyroGain.valueAsNumber : 0,
+    Number(gyroInvertX.checked) | (Number(gyroInvertY.checked) << 1)]);
+  fields.forEach(field => { field.disabled = true; });
+  try {
+    await manage('/steam', body);
+    gyroDirty = false;
+    gyroStatus.textContent = 'Gyro aim settings saved.';
+  } catch (error) {
+    gyroStatus.textContent = error.message;
+  } finally {
+    gyroSaving = false;
+    fields.forEach(field => { field.disabled = false; });
+    await updateSettings();
+  }
+});
+
+function showGyroAim(data) {
+  const config = data.steam_gyro_aim;
+  gyroAimPanel.hidden = data.steam_profile !== 3 || !Array.isArray(config);
+  if (!Array.isArray(config) || gyroDirty || gyroSaving) return;
+  gyroEnable.checked = Boolean(config[0]);
+  if (config[0]) gyroGain.value = config[0];
+  gyroInvertX.checked = Boolean(config[1] & 1);
+  gyroInvertY.checked = Boolean(config[1] & 2);
+}
+
 function showSteamTelemetry(data) {
   const sample = data.steam_telemetry;
   if (!sample) return;
   if (!motionBusy) {
     steamMotionMode.value = sample.motion_mode;
-    steamMotionMode.disabled = data.steam !== 'ready';
+    const aimUsesMotion = data.steam_profile === 3 && Boolean(data.steam_gyro_aim?.[0]);
+    if (aimUsesMotion) steamMotionMode.value = 1;
+    steamMotionMode.disabled = data.steam !== 'ready' || aimUsesMotion;
   }
   steamLogoApply.disabled = steamLogoBusy || data.steam !== 'ready';
   const battery = [];
@@ -2402,6 +2456,7 @@ async function updateSettings() {
     showProfileTools(data);
     showLinkMonitor(data);
     showSteamTelemetry(data);
+    showGyroAim(data);
     steamRumble.checked = Boolean(data.steam_rumble);
     chimeAuto.checked = Boolean(data.steam_chime_auto);
     chimePreview.disabled = data.steam !== 'ready';

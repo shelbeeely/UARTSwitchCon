@@ -147,3 +147,10 @@ battery bands if a valid percentage is available.
 Command 29 requests motion streams: 0 for off, 1 for raw accelerometer and
 gyro, 2 for orientation. Command 30 sends the Steam logo brightness setting
 with one byte in the range 0–100. Both commands require an active Valve link.
+
+Command 31 saves San Andreas Modern gyro aim as two bytes. The first is
+sensitivity (25–200 percent, or 0 to disable). The second is an inversion
+mask (bit 0 horizontal, bit 1 vertical). Status returns `steam_gyro_aim`
+in the same order. With this option enabled, the Modern profile requests
+raw motion automatically and mixes it into the right stick only while
+the left trigger is held above the soft-pull threshold.
