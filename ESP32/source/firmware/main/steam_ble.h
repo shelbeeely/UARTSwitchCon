@@ -54,6 +54,9 @@ typedef struct {
   const char *issue;
   unsigned advertisements;
   int rssi;
+  const char *failed_step;
+  int disconnect_reason;
+  int gatt_error;
 } steam_diagnostics_t;
 
 steam_diagnostics_t steam_diagnostics(void);

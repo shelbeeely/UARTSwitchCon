@@ -1306,6 +1306,8 @@ const steamSteps = {
   mtu: 'Negotiating BLE connection settings…',
   valve_service: 'Finding the Valve controller service…',
   notifications: 'Subscribing to controller input…',
+  register_input: 'Registering for controller input…',
+  subscribe_input: 'Enabling controller notifications…',
   valve_mode: 'Enabling Valve gamepad mode…'
 };
 const steamIssues = {
@@ -1337,7 +1339,15 @@ function showSteamDiagnostics(data) {
   steamScanDetail.textContent = `${count} BLE advertisement reports · ${signal}`;
   const issue = Object.hasOwn(steamIssues, data.steam_issue) ? steamIssues[data.steam_issue] : '';
   steamIssue.hidden = !issue;
-  if (steamIssue.textContent !== issue) steamIssue.textContent = issue;
+  const hex = value => `0x${value.toString(16).toUpperCase().padStart(2, '0')}`;
+  const step = Object.hasOwn(steamSteps, data.steam_failed_step) ?
+    steamSteps[data.steam_failed_step].replace(/…$/, '') :
+    data.steam_failed_step === 'ble_link' ? 'Opening BLE link' : '';
+  const details = [step && `Step: ${step}`];
+  if (data.steam_disconnect_reason >= 0) details.push(`Disconnect reason ${hex(data.steam_disconnect_reason)}`);
+  if (data.steam_gatt_error >= 0) details.push(`GATT status ${hex(data.steam_gatt_error)}`);
+  const message = [issue, ...details].filter(Boolean).join(' · ');
+  if (steamIssue.textContent !== message) steamIssue.textContent = message;
 }
 
 const steamInputNames = [

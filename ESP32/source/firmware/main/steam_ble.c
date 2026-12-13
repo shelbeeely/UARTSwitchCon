@@ -28,6 +28,9 @@ static esp_err_t pulse_pad(unsigned pad, unsigned hz, unsigned duration);
 
 static const char *volatile setup_step = "idle";
 static const char *volatile last_issue = "";
+static const char *volatile failed_step = "";
+static volatile int disconnect_reason = -1;
+static volatile int gatt_error = -1;
 static volatile unsigned advertisements;
 static volatile int match_rssi = 127;
 static volatile bool jingle_playing;
@@ -72,6 +75,9 @@ static volatile bool jingle_autoplay = true;
 static volatile bool jingle_custom;
 static esp_gatt_if_t client = ESP_GATT_IF_NONE;
 static uint16_t connection, service_start, service_end, input_handle, feature_handle;
+static uint16_t input_cccd;
+static bool setup_auth_retry;
+static esp_gatt_auth_req_t steam_auth = ESP_GATT_AUTH_REQ_NONE;
 static esp_bd_addr_t peer, remembered_peer;
 static const esp_bd_addr_t default_steam_peer = {0xdb, 0xdd, 0xe1, 0x2f, 0x67, 0x04};
 static const esp_bd_addr_t empty_steam_peer = {0};
@@ -413,7 +419,7 @@ static esp_err_t feature(uint8_t *packet, size_t length) {
   memcpy(report + 1, packet, length);
   if (length >= 3 && packet[0] == 0x8f && packet[2] < 2) report[3] ^= 1;
   return esp_ble_gattc_write_char(client, connection, feature_handle,
-      sizeof(report), report, ESP_GATT_WRITE_TYPE_RSP, ESP_GATT_AUTH_REQ_NO_MITM);
+      sizeof(report), report, ESP_GATT_WRITE_TYPE_RSP, steam_auth);
 }
 
 static bool valid_jingle(const uint8_t *notes, size_t size) {
@@ -638,7 +644,9 @@ static void reset_link(steam_state_t next) {
   state = next;
   open_after_scan = false;
   ++link_generation;
-  input_handle = feature_handle = service_start = service_end = 0;
+  input_handle = feature_handle = service_start = service_end = input_cccd = 0;
+  setup_auth_retry = false;
+  steam_auth = ESP_GATT_AUTH_REQ_NONE;
   buttons = 0;
   input_seen = false;
   previous_touch = 0;
@@ -657,6 +665,7 @@ static void steam_error(const char *issue) {
 
 static void reject_link(const char *issue) {
   last_issue = issue;
+  failed_step = setup_step;
   reset_link(ERROR);
   esp_ble_gattc_close(client, connection);
 }
@@ -790,6 +799,31 @@ static void remember_peer(void) {
   if (paired_peers) xQueueOverwrite(paired_peers, peer);
 }
 
+static bool needs_encryption(esp_gatt_status_t status) {
+  return status == ESP_GATT_INSUF_AUTHENTICATION || status == ESP_GATT_INSUF_ENCRYPTION ||
+         status == ESP_GATT_INSUF_KEY_SIZE;
+}
+
+static esp_err_t subscribe_input(void) {
+  uint8_t enable[2] = {1, 0};
+  return esp_ble_gattc_write_char_descr(client, connection, input_cccd, sizeof(enable),
+                                       enable, ESP_GATT_WRITE_TYPE_RSP, steam_auth);
+}
+
+static esp_err_t enable_valve_mode(void) {
+  // The setup message is a complete single BLE segment with a three-byte payload.
+  uint8_t mode[] = {0xc0, 0x87, 3, 8, 7, 0};
+  return esp_ble_gattc_write_char(client, connection, feature_handle, sizeof(mode),
+                                 mode, ESP_GATT_WRITE_TYPE_RSP, steam_auth);
+}
+
+static bool retry_secure_write(esp_gatt_status_t status, esp_err_t (*write)(void)) {
+  if (setup_auth_retry || !needs_encryption(status)) return false;
+  setup_auth_retry = true;
+  steam_auth = ESP_GATT_AUTH_REQ_NO_MITM;
+  return write() == ESP_OK;
+}
+
 static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
                        esp_ble_gattc_cb_param_t *param) {
   switch (event) {
@@ -802,6 +836,8 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
     case ESP_GATTC_OPEN_EVT:
       if (param->open.status != ESP_GATT_OK) {
         last_issue = "ble_link";
+        failed_step = "ble_link";
+        gatt_error = param->open.status;
         reset_link(ERROR);
         break;
       }
@@ -840,41 +876,57 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
           input_handle = chars[i].char_handle;
         }
       }
-      setup_step = "notifications";
+      setup_step = "register_input";
       if (!input_handle || !feature_handle ||
           esp_ble_gattc_register_for_notify(client, peer, input_handle) != ESP_OK) reject_link("notifications");
       break;
     }
     case ESP_GATTC_REG_FOR_NOTIFY_EVT: {
+      if (state != CONFIGURING || param->reg_for_notify.handle != input_handle) break;
       esp_bt_uuid_t cccd = {.len = ESP_UUID_LEN_16, .uuid.uuid16 = 0x2902};
       esp_gattc_descr_elem_t descriptor;
       uint16_t count = 1;
-      uint8_t enable[2] = {1, 0};
-      if (param->reg_for_notify.status != ESP_GATT_OK ||
-          esp_ble_gattc_get_descr_by_char_handle(client, connection, input_handle,
-                                                cccd, &descriptor, &count) != ESP_GATT_OK ||
-          !count || esp_ble_gattc_write_char_descr(client, connection, descriptor.handle,
-                     sizeof(enable), enable, ESP_GATT_WRITE_TYPE_RSP,
-                     ESP_GATT_AUTH_REQ_NO_MITM) != ESP_OK) reject_link("notifications");
-      break;
-    }
-    case ESP_GATTC_WRITE_DESCR_EVT: {
-      // Switch the Valve service from keyboard/mouse emulation to gamepad reports.
-      setup_step = "valve_mode";
-      uint8_t valve_mode[] = {0x87, 3, 8, 7, 0};
-      if (param->write.status != ESP_GATT_OK ||
-          feature(valve_mode, sizeof(valve_mode)) != ESP_OK) reject_link("valve_mode");
-      break;
-    }
-    case ESP_GATTC_WRITE_CHAR_EVT:
-      if (state == CONFIGURING) {
-        if (param->write.status == ESP_GATT_OK) {
-          remember_peer();
-          last_issue = "";
-          state = READY;
-          if (jingle_autoplay) steam_jingle_play();
-        } else reject_link("valve_mode");
+      if (param->reg_for_notify.status != ESP_GATT_OK) {
+        gatt_error = param->reg_for_notify.status;
+        reject_link("notifications");
+        break;
       }
+      if (esp_ble_gattc_get_descr_by_char_handle(client, connection, input_handle,
+                                               cccd, &descriptor, &count) != ESP_OK || !count) {
+        reject_link("notifications");
+        break;
+      }
+      input_cccd = descriptor.handle;
+      setup_step = "subscribe_input";
+      setup_auth_retry = false;
+      if (subscribe_input() != ESP_OK) reject_link("notifications");
+      break;
+    }
+    case ESP_GATTC_WRITE_DESCR_EVT:
+      if (state != CONFIGURING || param->write.conn_id != connection ||
+          param->write.handle != input_cccd) break;
+      if (param->write.status != ESP_GATT_OK) {
+        gatt_error = param->write.status;
+        if (!retry_secure_write(param->write.status, subscribe_input)) reject_link("notifications");
+        break;
+      }
+      setup_step = "valve_mode";
+      setup_auth_retry = false;
+      if (enable_valve_mode() != ESP_OK) reject_link("valve_mode");
+      break;
+    case ESP_GATTC_WRITE_CHAR_EVT:
+      if (state != CONFIGURING || param->write.conn_id != connection ||
+          param->write.handle != feature_handle) break;
+      if (param->write.status != ESP_GATT_OK) {
+        gatt_error = param->write.status;
+        if (!retry_secure_write(param->write.status, enable_valve_mode)) reject_link("valve_mode");
+        break;
+      }
+      remember_peer();
+      last_issue = failed_step = "";
+      gatt_error = disconnect_reason = -1;
+      state = READY;
+      if (jingle_autoplay) steam_jingle_play();
       break;
     case ESP_GATTC_NOTIFY_EVT:
       if (state == READY && param->notify.handle == input_handle) {
@@ -882,7 +934,11 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
       }
       break;
     case ESP_GATTC_DISCONNECT_EVT:
-      if (state == CONFIGURING || state == CONNECTING) last_issue = "link_dropped";
+      disconnect_reason = param->disconnect.reason;
+      if (state == CONFIGURING || state == CONNECTING) {
+        last_issue = "link_dropped";
+        failed_step = state == CONNECTING ? "ble_link" : setup_step;
+      }
       reset_link(state == ERROR ? ERROR : IDLE);
       break;
     default:
@@ -1005,7 +1061,6 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
         memcpy(peer, param->scan_rst.bda, sizeof(peer));
         opening_type = param->scan_rst.ble_addr_type;
         open_after_scan = true;
-        last_issue = "";
         state = CONNECTING;
       }
       portEXIT_CRITICAL(&scan_lock);
@@ -1160,7 +1215,6 @@ esp_err_t steam_pair(const uint8_t *address) {
       match_rssi = scan_devices[i].rssi;
       scanning = state == SCANNING;
       open_after_scan = scanning;
-      last_issue = "";
       state = CONNECTING;
       cached = true;
       break;
@@ -1197,6 +1251,9 @@ steam_diagnostics_t steam_diagnostics(void) {
     .issue = last_issue,
     .advertisements = advertisements,
     .rssi = match_rssi,
+    .failed_step = failed_step,
+    .disconnect_reason = disconnect_reason,
+    .gatt_error = gatt_error,
   };
 }
 
