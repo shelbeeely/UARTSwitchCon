@@ -1,5 +1,6 @@
 #include "steam_ble.h"
 
+#include <stdlib.h>
 #include <string.h>
 #include "esp_gap_ble_api.h"
 #include "esp_gattc_api.h"
@@ -20,13 +21,16 @@ static volatile TickType_t last_input_at;
 static volatile bool input_seen;
 static uint8_t pad_modes[3]; // left mode, right mode, touch/click feedback strength
 static uint8_t active_pad_modes[2];
-static unsigned emitted_right_mode;
+static bool trackball_held;
+static unsigned hold_generation;
+static unsigned emitted_right_mode, emitted_hold_generation;
 static int16_t previous_rx, previous_ry;
 static TickType_t last_right_move;
-enum { TRACKBALL_COAST_MS = 450 };
+enum { TRACKBALL_MAX_COAST_MS = 650 };
 typedef struct {
   uint8_t input[7];
-  uint8_t right_mode;
+  uint8_t right_mode, absolute_x, absolute_y;
+  unsigned hold_generation;
   bool coasting;
   TickType_t released_at;
 } steam_frame_t;
@@ -218,10 +222,26 @@ void steam_pad_modes(uint8_t modes[3]) {
   portEXIT_CRITICAL(&map_lock);
 }
 
-void steam_active_pad_modes(uint8_t modes[3]) {
+static unsigned effective_pad_modes(uint8_t modes[3]) {
   portENTER_CRITICAL(&map_lock);
   memcpy(modes, active_pad_modes, sizeof(active_pad_modes));
+  if (trackball_held) modes[1] = 1;
   modes[2] = pad_modes[2];
+  const unsigned generation = hold_generation;
+  portEXIT_CRITICAL(&map_lock);
+  return generation;
+}
+
+void steam_active_pad_modes(uint8_t modes[3]) {
+  effective_pad_modes(modes);
+}
+
+void steam_hold_trackball(bool held) {
+  portENTER_CRITICAL(&map_lock);
+  if (trackball_held != held) {
+    trackball_held = held;
+    ++hold_generation;
+  }
   portEXIT_CRITICAL(&map_lock);
 }
 
@@ -338,7 +358,7 @@ static void emit_frame(bool right_moved) {
   int x = !!(mapped & (1U << 17)) - !!(mapped & (1U << 18));
   int y = !!(mapped & (1U << 16)) - !!(mapped & (1U << 15));
   uint8_t modes[3];
-  steam_active_pad_modes(modes);
+  report.hold_generation = effective_pad_modes(modes);
   report.right_mode = modes[1];
   const uint32_t raw = buttons;
   const bool left_touch = raw & 0x80000;
@@ -359,33 +379,41 @@ static void emit_frame(bool right_moved) {
 
   const unsigned touch = (left_touch ? 1 : 0) | (right_touch ? 2 : 0);
   const bool previous_right = previous_touch & 2;
-  if (modes[1] != emitted_right_mode || (right_touch && !previous_right)) {
+  if (modes[1] != emitted_right_mode || report.hold_generation != emitted_hold_generation ||
+      (right_touch && !previous_right)) {
     velocity_x = velocity_y = 0;
     last_right_move = now;
   } else if (modes[1] == 1 && right_touch && right_moved) {
-    const TickType_t elapsed = now - last_right_move;
+    const unsigned elapsed = (now - last_right_move) * portTICK_PERIOD_MS;
     const unsigned ms = elapsed < 5 ? 5 : elapsed > 50 ? 50 : elapsed;
-    velocity_x = (velocity_x + ((int)rx - previous_rx) * 14 / (int)ms) / 2;
-    velocity_y = (velocity_y + ((int)ry - previous_ry) * 14 / (int)ms) / 2;
+    // Weight the latest movement most heavily so a quick flick can accelerate or reverse.
+    velocity_x = (velocity_x + ((int)rx - previous_rx) * 21 / (int)ms) / 4;
+    velocity_y = (velocity_y + ((int)ry - previous_ry) * 21 / (int)ms) / 4;
     last_right_move = now;
   } else if (!right_touch && previous_right) {
     released_at = now;
     if (now - last_right_move > pdMS_TO_TICKS(75)) velocity_x = velocity_y = 0;
   }
   emitted_right_mode = modes[1];
+  emitted_hold_generation = report.hold_generation;
   previous_rx = rx;
   previous_ry = ry;
-  if ((right_touch && (modes[1] == 0 || modes[1] == 3)) || modes[1] == 1) {
-    uint8_t settings[3];
-    unsigned unused;
-    steam_trackpad_status(settings, &unused);
+  uint8_t settings[3];
+  unsigned unused;
+  steam_trackpad_status(settings, &unused);
+  report.absolute_x = right_touch ? trackpad_axis(rx, settings[0], settings[1], false) : 128;
+  report.absolute_y = right_touch ? trackpad_axis(ry, settings[0], settings[1], !settings[2]) : 128;
+  if (modes[1] == 1) {
     const bool stale = right_touch && now - last_right_move > pdMS_TO_TICKS(50);
     const int vx = stale ? 0 : velocity_x > 32767 ? 32767 : velocity_x < -32767 ? -32767 : velocity_x;
     const int vy = stale ? 0 : velocity_y > 32767 ? 32767 : velocity_y < -32767 ? -32767 : velocity_y;
-    frame[5] = trackpad_axis(modes[1] == 1 ? vx : rx, settings[0], settings[1], false);
-    if (modes[1] != 3) frame[6] = trackpad_axis(modes[1] == 1 ? vy : ry, settings[0], settings[1], !settings[2]);
-    report.coasting = modes[1] == 1 && !right_touch;
+    frame[5] = trackpad_axis(vx, settings[0], settings[1], false);
+    frame[6] = trackpad_axis(vy, settings[0], settings[1], !settings[2]);
+    report.coasting = !right_touch;
     report.released_at = released_at;
+  } else if (modes[1] == 0 || modes[1] == 3) {
+    frame[5] = report.absolute_x;
+    if (modes[1] == 0) frame[6] = report.absolute_y;
   }
   const unsigned touched = touch & ~previous_touch;
   const uint32_t clicked = (raw & ~previous_pad_buttons) >> 17;
@@ -692,6 +720,7 @@ void steam_switch_rumble(const uint8_t *data, size_t size) {
 
 static void reset_link(steam_state_t next) {
   state = next;
+  steam_hold_trackball(false);
   open_after_scan = false;
   ++link_generation;
   input_handle = feature_handle = service_start = service_end = input_cccd = 0;
@@ -705,7 +734,7 @@ static void reset_link(steam_state_t next) {
   lx = ly = px = py = rx = ry = 0;
   next_segment = 0;
   trackpad_position = 0x8080;
-  const steam_frame_t report = {.input = {0,0,8,128,128,128,128}};
+  const steam_frame_t report = {.input = {0,0,8,128,128,128,128}, .absolute_x = 128, .absolute_y = 128};
   xQueueOverwrite(frames, &report);
 }
 
@@ -1324,15 +1353,24 @@ bool steam_read(uint8_t input[7]) {
     if (xQueuePeek(frames, &report, 0) != pdTRUE) return true;
     memcpy(input, report.input, sizeof(report.input));
     uint8_t modes[3];
-    steam_active_pad_modes(modes);
-    if (report.right_mode != modes[1]) {
-      input[5] = input[6] = 128;
+    const unsigned generation = effective_pad_modes(modes);
+    if (report.right_mode != modes[1] || report.hold_generation != generation) {
+      const bool direct = steam_input_age() >= 0 && steam_input_age() <= 100;
+      input[5] = direct && (modes[1] == 0 || modes[1] == 3) ? report.absolute_x : 128;
+      input[6] = direct && modes[1] == 0 ? report.absolute_y : 128;
     } else if (report.coasting) {
       const TickType_t elapsed = xTaskGetTickCount() - report.released_at;
-      const unsigned duration = pdMS_TO_TICKS(TRACKBALL_COAST_MS);
-      const int remaining = elapsed < duration ? duration - elapsed : 0;
-      for (unsigned i = 5; i <= 6; ++i) {
-        input[i] = 128 + ((int)input[i] - 128) * remaining / (int)duration;
+      const unsigned x_speed = abs((int)input[5] - 128);
+      const unsigned y_speed = abs((int)input[6] - 128);
+      const unsigned peak = x_speed > y_speed ? x_speed : y_speed;
+      const unsigned duration = pdMS_TO_TICKS(TRACKBALL_MAX_COAST_MS * peak / 128);
+      if (elapsed >= duration) {
+        input[5] = input[6] = 128;
+      } else {
+        const int remaining = duration - elapsed;
+        for (unsigned i = 5; i <= 6; ++i) {
+          input[i] = 128 + ((int)input[i] - 128) * remaining / (int)duration;
+        }
       }
     } else if (modes[1] == 1 && steam_input_age() > 100) {
       input[5] = input[6] = 128;

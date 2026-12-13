@@ -84,6 +84,7 @@ static void activate_sequence(uint8_t *phases, size_t size, bool from_steam) {
 
 static bool valid_pad_action(uint8_t command) {
   const unsigned action = command & ~PAD_ACTION_HOLD;
+  if (command == STEAM_PAD_TRACKBALL_WHILE_HELD) return true;
   return action >= STEAM_PAD_TOGGLE_TRACKBALL && action <= STEAM_PAD_CYCLE_RIGHT;
 }
 
@@ -161,6 +162,7 @@ static esp_err_t select_profile(unsigned profile) {
     xQueueOverwrite(input_queue, neutral);
     latched_macros = (1U << MACRO_SLOTS) - 1;
     memset(pad_triggers, 0, sizeof(pad_triggers));
+    steam_hold_trackball(false);
     for (unsigned i = 0; i < MACRO_SLOTS; ++i) {
       free(macros[i].phases);
       macros[i] = next[i];
@@ -440,11 +442,19 @@ bool phone_read(uint8_t input[7]) {
   cycle_held = cycle;
   unsigned held_macros = 0;
   bool held_sequence_trigger = false;
+  bool hold_trackball = false;
   for (unsigned slot = 0; slot < MACRO_SLOTS; ++slot) {
     const steam_macro_t *macro = &macros[slot];
     const unsigned bit = 1U << slot;
     const bool held = macro->chord && (pressed & macro->chord) == macro->chord;
     if (held) held_macros |= bit;
+    if (macro->pad_action == STEAM_PAD_TRACKBALL_WHILE_HELD) {
+      // Use the same re-arm rules as the other saved bindings.
+      if (!held || cancel || cycle) pad_triggers[slot].pending = false;
+      else if (!(latched_macros & bit)) pad_triggers[slot].pending = true;
+      hold_trackball |= pad_triggers[slot].pending;
+      continue;
+    }
     if (macro->pad_action) {
       update_pad_trigger(slot, macro->pad_action, held, latched_macros & bit,
                          cancel || cycle || strcmp(steam_status(), "ready"), now);
@@ -460,6 +470,7 @@ bool phone_read(uint8_t input[7]) {
     }
   }
   latched_macros = held_macros;
+  steam_hold_trackball(hold_trackball);
   if (cancel || cycle) {
     memcpy(input, neutral, sizeof(neutral));
     received = true;

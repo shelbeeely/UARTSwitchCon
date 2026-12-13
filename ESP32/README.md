@@ -259,7 +259,10 @@ a touch D-pad, or horizontal-only camera aiming. Either pad can be turned off.
 In **Macro triggers**, choose either paddle and bind **Toggle right trackball**,
 **Cycle left pad mode**, or **Cycle right pad mode**. A tap or a 350 ms hold changes the active
 mode until it is changed again or the profile is reloaded. Trackball mode derives
-stick deflection from swipe speed and coasts for up to 450 ms after release. Touch and click feedback has a per-profile
+stick deflection from swipe speed. Faster flicks coast longer, up to 650 ms.
+For a momentary override, bind **Trackball while held**. Hold the paddle while
+you swipe and lift your thumb, then release the paddle to stop the coast
+and return to the prior pad mode. Touch and click feedback has a per-profile
 strength setting. Switch HD Rumble is translated independently per side
 using the dominant encoded band for each actuator. The strength control
 limits pulse duration on the Steam Controller.

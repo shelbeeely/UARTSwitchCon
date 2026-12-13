@@ -470,6 +470,7 @@ If the console asks, press and hold L + R below.</p>
     <option value="1">Toggle right trackball</option>
     <option value="2">Cycle left pad mode</option>
     <option value="3">Cycle right pad mode</option>
+    <option value="4">Trackball while held</option>
   </select></label>
   <label hidden>Press type <select id="steam-pad-trigger">
     <option value="0">Tap to switch</option>
@@ -1533,7 +1534,7 @@ const macroSequenceControls = [macroSequence.closest('label'), document.querySel
 let deviceActions = [];
 function showMacroAction() {
   macroSequence.required = macroAction.value === '0';
-  padTrigger.closest('label').hidden = macroSequence.required;
+  padTrigger.closest('label').hidden = macroSequence.required || macroAction.value === '4';
   macroSequenceControls.forEach(control => { control.hidden = !macroSequence.required; });
 }
 macroAction.addEventListener('change', showMacroAction);
@@ -1558,7 +1559,7 @@ function showSteamMacros() {
   const chord = deviceChords[Number(macroSlot.value)] || 0;
   const current = chord ? steamInputNames.filter((_, index) => chord & (1 << index)).join(' + ') : 'No trigger saved';
   const savedAction = deviceActions[Number(macroSlot.value)];
-  macroCurrent.textContent = savedAction ? current + ' · ' + macroAction.options[savedAction & 127].textContent + (savedAction & 128 ? ' (hold)' : ' (tap)') : current;
+  macroCurrent.textContent = savedAction ? current + ' · ' + macroAction.options[savedAction & 127].textContent + (savedAction === 4 ? '' : savedAction & 128 ? ' (hold)' : ' (tap)') : current;
   macroSave.disabled = changingProfile || deviceChords.length !== 4 || macroBusy;
   macroRemove.disabled = changingProfile || !chord || macroBusy;
 }
@@ -1604,7 +1605,8 @@ async function submitSteamMacro(remove) {
           ((saved & chord) === saved || (saved & chord) === chord))) {
         throw new Error('This trigger overlaps another macro in this profile.');
       }
-      const phases = Number(macroAction.value) ? [Number(macroAction.value) | Number(padTrigger.value)] : draftMacroPhases();
+      const action = Number(macroAction.value);
+      const phases = action ? [action === 4 ? action : action | Number(padTrigger.value)] : draftMacroPhases();
       if (phases.length > 1000) throw new Error('Use a shorter sequence for an on-device macro.');
       body = new Uint8Array([12, slot, chord & 255, (chord >> 8) & 255, chord >> 16, ...phases]);
     }
@@ -1900,7 +1902,7 @@ function validateBackup(backup) {
         !integers(macro.phases, macro.phases.length, 255) ||
         Boolean(macro.phases.length) !== Boolean(macro.chord)) throw new Error('Invalid macro in profile backup.');
     if (backup.version === 3 && macro.phases.length === 1 &&
-        (macro.phases[0] & 127) >= 1 && (macro.phases[0] & 127) <= 3) continue;
+        (macro.phases[0] === 4 || ((macro.phases[0] & 127) >= 1 && (macro.phases[0] & 127) <= 3))) continue;
     if (macro.phases.length % 5) throw new Error('Invalid macro timing in profile backup.');
     let total = 0;
     for (let i = 0; i < macro.phases.length; i += 5) {
