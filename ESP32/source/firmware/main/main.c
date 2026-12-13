@@ -13,10 +13,10 @@
 #include <string.h>
 
 #include "driver/gpio.h"
-#include "driver/periph_ctrl.h"
-#include "driver/spi_master.h"
 #include "driver/uart.h"
 #include "esp_bt.h"
+#include "esp_mac.h"
+#include "esp_random.h"
 #include "esp_bt_device.h"
 #include "esp_bt_main.h"
 #include "esp_err.h"
@@ -24,13 +24,11 @@
 #include "esp_hidd_api.h"
 #include "esp_log.h"
 #include "esp_system.h"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
-#include "soc/rmt_reg.h"
 #include "steam_ble.h"
 
 // Set UARTSWITCHCON_LED_GPIO only for boards with a dedicated status LED.
@@ -183,7 +181,7 @@ static int output_auth_error = -1;
 static bool output_rejected;
 
 void phone_load_hosts(void) {
-  nvs_handle handle;
+  nvs_handle_t handle;
   if (nvs_open("host_prefs", NVS_READONLY, &handle) != ESP_OK) return;
   size_t size = sizeof(output_hosts);
   uint8_t saved[2][6];
@@ -217,7 +215,7 @@ esp_err_t phone_save_host(unsigned command) {
   if (command >= 2) memcpy(saved[slot], empty_host, sizeof(empty_host));
   xSemaphoreGive(xSemaphore);
   if (command < 2 && !known) return ESP_ERR_INVALID_STATE;
-  nvs_handle handle;
+  nvs_handle_t handle;
   esp_err_t result = nvs_open("host_prefs", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
   result = nvs_set_blob(handle, "slots", saved, sizeof(saved));
@@ -244,7 +242,7 @@ esp_err_t phone_select_host(unsigned selected) {
   const bool disconnect = connected && selected &&
       memcmp(output_active, output_hosts[selected - 1], sizeof(output_active));
   xSemaphoreGive(xSemaphore);
-  if (disconnect) return esp_hid_device_disconnect();
+  if (disconnect) return esp_bt_hid_device_disconnect();
   return ESP_OK;
 }
 
@@ -266,7 +264,7 @@ bool phone_switch_connected(void) {
 
 esp_err_t phone_pair_switch(void) {
   phone_select_host(0);
-  if (phone_switch_connected()) return esp_hid_device_disconnect();
+  if (phone_switch_connected()) return esp_bt_hid_device_disconnect();
   return esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
 }
 
@@ -321,7 +319,7 @@ static void uart_task() {
   ESP_LOGI("hi", "Hi from core %d!. uart_task\n", xPortGetCoreID());
   // uart_flush(UART_NUM);
   while (1) {
-    int len = uart_read_bytes(UART_NUM, uart_data, BUF_SIZE, portTICK_RATE_MS);
+    int len = uart_read_bytes(UART_NUM, uart_data, BUF_SIZE, pdMS_TO_TICKS(1));
 #ifdef UARTSWITCHCON_PHONE
     uint8_t input[7] = {0, 0, A_DPAD_CENTER, 128, 128, 128, 128};
     bool received = phone_read(input);
@@ -782,7 +780,7 @@ void send_buttons() {
 #endif
   if (reports_enabled && (paired || connected)) {
     // ESP_LOGI("AAAAAAAA", "AAAAAA");
-    const esp_err_t result = esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x30,
+    const esp_err_t result = esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x30,
                                                         sizeof(report30), report30);
 #ifdef UARTSWITCHCON_PHONE
     if (result == ESP_OK) {
@@ -794,7 +792,7 @@ void send_buttons() {
     send_byte_(RESP_USB_ACK);
     vTaskDelay(15);
   } else {
-    esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x30,
+    esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x30,
                                sizeof(dummy), dummy);
     vTaskDelay(100);
   }
@@ -1010,26 +1008,6 @@ void send_task(void* pvParameters) {
   }
 }
 
-// callback for notifying when hidd application is registered or not registered
-void application_cb(esp_bd_addr_t bd_addr, esp_hidd_application_state_t state) {
-  const char* TAG = "application_cb";
-
-  switch (state) {
-    case ESP_HIDD_APP_STATE_NOT_REGISTERED:
-      ESP_LOGI(TAG, "app not registered");
-      break;
-    case ESP_HIDD_APP_STATE_REGISTERED:
-      ESP_LOGI(TAG, "app is now registered!");
-      if (bd_addr == NULL) {
-        ESP_LOGI(TAG, "bd_addr is null...");
-        break;
-      }
-      break;
-    default:
-      ESP_LOGW(TAG, "unknown app state %i", state);
-      break;
-  }
-}
 #ifdef LED_GPIO
 static void startBlink(void *unused) {
   (void)unused;
@@ -1062,7 +1040,7 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
       if (output_selected && memcmp(bd_addr, output_hosts[output_selected - 1], sizeof(output_active))) {
         output_rejected = true;
         xSemaphoreGive(xSemaphore);
-        esp_hid_device_disconnect();
+        esp_bt_hid_device_disconnect();
         break;
       }
       memcpy(output_active, bd_addr, sizeof(output_active));
@@ -1108,27 +1086,6 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
   }
 }
 
-// callback for discovering
-void get_device_cb() { ESP_LOGI("hi", "found a device"); }
-
-// callback for when hid host requests a report
-void get_report_cb(uint8_t type, uint8_t id, uint16_t buffer_size) {
-  const char* TAG = "get_report_cb";
-  ESP_LOGI(TAG, "got a get_report request from host");
-}
-
-// callback for when hid host sends a report
-void set_report_cb(uint8_t type, uint8_t id, uint16_t len, uint8_t* p_data) {
-  const char* TAG = "set_report_cb";
-  ESP_LOGI(TAG, "got a report from host");
-}
-
-// callback for when hid host requests a protocol change
-void set_protocol_cb(uint8_t protocol) {
-  const char* TAG = "set_protocol_cb";
-  ESP_LOGI(TAG, "got a set_protocol request from host");
-}
-
 // callback for when hid host sends interrupt data
 void intr_data_cb(uint8_t report_id, uint16_t len, uint8_t* p_data) {
   if (report_id == 0x01 || report_id == 0x10) steam_switch_rumble(p_data, len);
@@ -1143,85 +1100,85 @@ void intr_data_cb(uint8_t report_id, uint16_t len, uint8_t* p_data) {
   
   //if (len == 49) {
     if (p_data[9] == 2) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(reply02), reply02);
       //これもそう ( GT: This is also the case )
       ESP_LOGI(TAG, "reply02");
     }
     if (p_data[9] == 8) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(reply08), reply08);
       ESP_LOGI(TAG, "reply08");
     }
     if (p_data[9] == 16 && p_data[10] == 0 && p_data[11] == 96) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(spi_reply_address_0),
                                  spi_reply_address_0);
       ESP_LOGI(TAG, "replyspi0");
     }
     if (p_data[9] == 16 && p_data[10] == 80 && p_data[11] == 96) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(spi_reply_address_0x50),
                                  spi_reply_address_0x50);
       ESP_LOGI(TAG, "replyspi50");
     }
     if (p_data[9] == 3) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(reply03), reply03);
       ESP_LOGI(TAG, "reply03");
     }
     if (p_data[9] == 4) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(reply04), reply04);
       ESP_LOGI(TAG, "reply04");
     }
     if (p_data[9] == 16 && p_data[10] == 128 && p_data[11] == 96) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(spi_reply_address_0x80),
                                  spi_reply_address_0x80);
       ESP_LOGI(TAG, "replyspi80");
     }
     if (p_data[9] == 16 && p_data[10] == 152 && p_data[11] == 96) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(spi_reply_address_0x98),
                                  spi_reply_address_0x98);
       ESP_LOGI(TAG, "replyspi98");
     }
     if (p_data[9] == 16 && p_data[10] == 16 && p_data[11] == 128) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(spi_reply_address_0x10),
                                  spi_reply_address_0x10);
       ESP_LOGI(TAG, "replyspi10");
     }
     if (p_data[9] == 16 && p_data[10] == 61 && p_data[11] == 96) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(spi_reply_address_0x3d),
                                  spi_reply_address_0x3d);
       ESP_LOGI(TAG, "reply3d");
     }
     if (p_data[9] == 16 && p_data[10] == 32 && p_data[11] == 96) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(spi_reply_address_0x20),
                                  spi_reply_address_0x20);
       ESP_LOGI(TAG, "replyspi20");
     }
     if (p_data[9] == 64 /*&& p_data[11] == 1*/) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(reply4001), reply4001);
       ESP_LOGI(TAG, "reply4001");
     }
     if (p_data[9] == 72 /* && p_data[11] == 1*/) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(reply4801), reply4801);
       ESP_LOGI(TAG, "reply4801");
     }
     if (p_data[9] == 34 /*&& p_data[11] == 1*/) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(reply3401), reply3401);
       ESP_LOGI(TAG, "reply3401");
     }
     if (p_data[9] == 48 /*&& p_data[11] == 1*/) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(reply3001), reply3001);
       ESP_LOGI(TAG, "reply3001");
       if (CONTROLLER_TYPE == JOYCON_L) {
@@ -1230,7 +1187,7 @@ void intr_data_cb(uint8_t report_id, uint16_t len, uint8_t* p_data) {
     }
 
     if (p_data[9] == 33 && p_data[10] == 33) {
-      esp_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
+      esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x21,
                                  sizeof(reply3333), reply3333);
       ESP_LOGI(TAG, "reply3333");
       paired = 1;
@@ -1248,49 +1205,55 @@ void intr_data_cb(uint8_t report_id, uint16_t len, uint8_t* p_data) {
   //}
 }
 
-// callback for when hid host does a virtual cable unplug
-void vc_unplug_cb(void) {
-  const char* TAG = "vc_unplug_cb";
-  ESP_LOGI(TAG, "host did a virtual cable unplug");
+static esp_hidd_app_param_t app_param;
+static esp_hidd_qos_param_t both_qos;
+static esp_bd_addr_t classic_peer;
+static void hidd_event(esp_hidd_cb_event_t event, esp_hidd_cb_param_t *param) {
+  switch (event) {
+    case ESP_HIDD_INIT_EVT:
+      if (param->init.status == ESP_HIDD_SUCCESS)
+        esp_bt_hid_device_register_app(&app_param, &both_qos, &both_qos);
+      break;
+    case ESP_HIDD_REGISTER_APP_EVT:
+      if (param->register_app.status == ESP_HIDD_SUCCESS)
+        esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
+      break;
+    case ESP_HIDD_OPEN_EVT:
+      if (param->open.status == ESP_HIDD_SUCCESS &&
+          param->open.conn_status == ESP_HIDD_CONN_STATE_CONNECTED) {
+        memcpy(classic_peer, param->open.bd_addr, sizeof(classic_peer));
+        connection_cb(classic_peer, param->open.conn_status);
+      }
+      break;
+    case ESP_HIDD_CLOSE_EVT:
+      if (param->close.conn_status == ESP_HIDD_CONN_STATE_DISCONNECTED)
+        connection_cb(classic_peer, param->close.conn_status);
+      break;
+    case ESP_HIDD_INTR_DATA_EVT:
+      intr_data_cb(param->intr_data.report_id, param->intr_data.len, param->intr_data.data);
+      break;
+    default:
+      break;
+  }
 }
 
-void set_bt_address() {
-  // store a random mac address in flash
-  nvs_handle my_handle;
-  esp_err_t err;
-  uint8_t bt_addr[8];
-
-  err = nvs_open("storage", NVS_READWRITE, &my_handle);
-  if (err != ESP_OK) return err;
-
-  size_t addr_size = 0;
-  err = nvs_get_blob(my_handle, "mac_addr", NULL, &addr_size);
-  if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
-
-  if (addr_size > 0) {
-    err = nvs_get_blob(my_handle, "mac_addr", bt_addr, &addr_size);
-  } else {
-    //前3桁はNintendo OUI Rangeの物にする ( The first 3 segments should be in Nintendo OUI Range )
-    //具体的にはD4:F0:57:XX:XX:XXになる ( For example: D4:F0:57:XX:XX:XX )
-    bt_addr[0] = 0xD4;
-    bt_addr[1] = 0xF0;
-    bt_addr[2] = 0x57;
-    for (int i = 3; i < 8; i++) bt_addr[i] = esp_random() % 255;
-    addr_size = sizeof(bt_addr);
-    err = nvs_set_blob(my_handle, "mac_addr", bt_addr, addr_size);
+static esp_err_t set_bt_address(void) {
+  nvs_handle_t storage;
+  esp_err_t result = nvs_open("storage", NVS_READWRITE, &storage);
+  if (result != ESP_OK) return result;
+  uint8_t address[8] = {0xd4, 0xf0, 0x57};
+  size_t size = sizeof(address);
+  result = nvs_get_blob(storage, "mac_addr", address, &size);
+  if (result == ESP_ERR_NVS_NOT_FOUND) {
+    esp_fill_random(address + 3, sizeof(address) - 3);
+    size = sizeof(address);
+    result = nvs_set_blob(storage, "mac_addr", address, size);
+    if (result == ESP_OK) result = nvs_commit(storage);
   }
-
-  //もしアドレスを再設定したいときはコメントアウト外す ( GT: If you want to reset the address, uncomment it )
-  //bt_addr[0] = 0xD4;
-  //bt_addr[1] = 0xF0;
-  //bt_addr[2] = 0x57;
-  //for (int i = 3; i < 8; i++) bt_addr[i] = esp_random() % 255;
-  //addr_size = sizeof(bt_addr);
-  //err = nvs_set_blob(my_handle, "mac_addr", bt_addr, addr_size);
-
-  err = nvs_commit(my_handle);
-  nvs_close(my_handle);
-  esp_base_mac_addr_set(bt_addr);
+  nvs_close(storage);
+  if (result != ESP_OK) return result;
+  if (size != 6 && size != sizeof(address)) return ESP_ERR_INVALID_SIZE;
+  return esp_base_mac_addr_set(address);
 }
 
 void print_bt_address() {
@@ -1369,16 +1332,13 @@ void app_main() {
 #endif
   const char* TAG = "app_main";
   esp_err_t ret;
-  static esp_hidd_callbacks_t callbacks;
-  static esp_hidd_app_param_t app_param;
-  static esp_hidd_qos_param_t both_qos;
   static esp_bt_cod_t class;
 
   xSemaphore = xSemaphoreCreateMutex();
 
 #ifdef LED_GPIO
   gpio_config_t io_conf;
-  io_conf.intr_type = GPIO_PIN_INTR_DISABLE;
+  io_conf.intr_type = GPIO_INTR_DISABLE;
   io_conf.mode = GPIO_MODE_OUTPUT;
   io_conf.pin_bit_mask = 1ULL << LED_GPIO;
   io_conf.pull_down_en = 0;
@@ -1397,29 +1357,13 @@ void app_main() {
   app_param.desc_list_len = hid_descriptor_len;
   memset(&both_qos, 0, sizeof(esp_hidd_qos_param_t));
 
-  callbacks.application_state_cb = application_cb;
-  callbacks.connection_state_cb = connection_cb;
-  callbacks.get_report_cb = get_report_cb;
-  callbacks.set_report_cb = set_report_cb;
-  callbacks.set_protocol_cb = set_protocol_cb;
-  callbacks.intr_data_cb = intr_data_cb;
-  callbacks.vc_unplug_cb = vc_unplug_cb;
-
   class.minor = 2;
   class.major = 5;
   class.service = 1;
 
-  ret = nvs_flash_init();
-  if (ret == ESP_ERR_NVS_NO_FREE_PAGES ||
-      ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-    ESP_ERROR_CHECK(nvs_flash_erase());
-    ret = nvs_flash_init();
-  }
-  ESP_ERROR_CHECK(ret);
-
-  set_bt_address();
-
-
+  // Keep the settings partition usable by the previous firmware.
+  ESP_ERROR_CHECK(nvs_flash_init());
+  ESP_ERROR_CHECK(set_bt_address());
 
   esp_bt_controller_config_t bt_cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
   // Retain both controller memory regions for the Steam BLE and Switch Classic links.
@@ -1443,26 +1387,20 @@ void app_main() {
     return;
   }
   esp_bt_gap_register_callback(esp_bt_gap_cb);
-  ESP_LOGI(TAG, "setting hid parameters");
-  esp_hid_device_register_app(&app_param, &both_qos, &both_qos);
-
-  ESP_LOGI(TAG, "starting hid device");
-  esp_hid_device_init(&callbacks);
-
   ESP_LOGI(TAG, "setting device name");
 
   if (CONTROLLER_TYPE == JOYCON_L)
-    esp_bt_dev_set_device_name("Joy-Con (L)");
+    esp_bt_gap_set_device_name("Joy-Con (L)");
   else if (CONTROLLER_TYPE == JOYCON_R)
-    esp_bt_dev_set_device_name("Joy-Con (R)");
+    esp_bt_gap_set_device_name("Joy-Con (R)");
   else
-    esp_bt_dev_set_device_name("Pro Controller");
+    esp_bt_gap_set_device_name("Pro Controller");
 
   esp_bt_gap_set_cod(class, ESP_BT_SET_COD_ALL);
   ESP_LOGI(TAG, "setting hid device class");
 
-  ESP_LOGI(TAG, "setting to connectable, discoverable");
-  esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
+  ESP_ERROR_CHECK(esp_bt_hid_device_register_callback(hidd_event));
+  ESP_ERROR_CHECK(esp_bt_hid_device_init());
 
   //xTaskCreatePinnedToCore(send_task, "send_task", 2048, NULL, 2,
   //                            &SendingHandle, 0);
@@ -1482,7 +1420,7 @@ void app_main() {
     xTaskCreate(pairing_button_task, "pair_button", 2048, NULL, 1, NULL);
   }
 #endif
-  // esp_hid_device_connect
+  // esp_bt_hid_device_connect
   // start blinking
 #ifdef LED_GPIO
   xTaskCreate(startBlink, "blink_task", 1024, NULL, 2, &BlinkHandle);

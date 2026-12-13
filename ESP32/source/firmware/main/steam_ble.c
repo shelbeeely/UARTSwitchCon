@@ -88,7 +88,7 @@ void steam_jingle_get_tuning(uint8_t tuning[STEAM_CHIME_TUNING_SIZE]) {
 
 esp_err_t steam_jingle_set_tuning(const uint8_t *tuning) {
   if (!valid_tuning(tuning)) return ESP_ERR_INVALID_ARG;
-  nvs_handle handle;
+  nvs_handle_t handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
   result = nvs_set_blob(handle, "tuning", tuning, sizeof(chime_tuning));
@@ -236,7 +236,7 @@ void steam_trackpad_status(uint8_t settings[3], unsigned *position) {
 
 esp_err_t steam_set_trackpad(const uint8_t settings[3]) {
   if (!valid_trackpad(settings)) return ESP_ERR_INVALID_ARG;
-  nvs_handle handle;
+  nvs_handle_t handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
   const char key[] = {'t', '0' + active_profile, 0};
@@ -260,7 +260,7 @@ static void load_map(unsigned profile) {
   memcpy(map, default_map, sizeof(map));
   uint8_t settings[3] = {100, 5, 0};
   uint8_t modes[3] = {0, 0, 0};
-  nvs_handle handle;
+  nvs_handle_t handle;
   const char key[] = {'m', '0' + profile, 0};
   if (nvs_open("steam_chime", NVS_READONLY, &handle) == ESP_OK) {
     uint8_t saved[STEAM_MAP_SIZE];
@@ -350,7 +350,7 @@ void steam_apply_pad_action(unsigned action) {
 
 esp_err_t steam_set_pad_modes(const uint8_t modes[3]) {
   if (modes[0] > STEAM_LEFT_PAD_MODE_MAX || modes[1] > STEAM_RIGHT_PAD_MODE_MAX || modes[2] > 100) return ESP_ERR_INVALID_ARG;
-  nvs_handle handle;
+  nvs_handle_t handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
   const char key[] = {'p', '0' + active_profile, 0};
@@ -374,7 +374,7 @@ int steam_input_age(void) {
 esp_err_t steam_select_profile(unsigned profile) {
   if (profile >= STEAM_PROFILE_COUNT) return ESP_ERR_INVALID_ARG;
   if (profile == active_profile) return ESP_OK;
-  nvs_handle handle;
+  nvs_handle_t handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
   result = nvs_set_u8(handle, "profile", profile);
@@ -395,7 +395,7 @@ esp_err_t steam_select_profile(unsigned profile) {
 esp_err_t steam_set_map(const uint8_t *map) {
   if (!map) map = default_map;
   if (!valid_map(map)) return ESP_ERR_INVALID_ARG;
-  nvs_handle handle;
+  nvs_handle_t handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
   const char key[] = {'m', '0' + active_profile, 0};
@@ -742,7 +742,7 @@ esp_err_t steam_set_motion_mode(unsigned mode) {
 
 esp_err_t steam_set_gyro_aim(uint8_t gain, uint8_t invert) {
   if ((gain && gain < 25) || gain > 200 || invert > 3) return ESP_ERR_INVALID_ARG;
-  nvs_handle handle;
+  nvs_handle_t handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
   const uint8_t settings[] = {gain, invert};
@@ -818,7 +818,7 @@ static bool decode_jingle(jingle_t *score, const uint8_t *notes, size_t size) {
 
 static void load_jingle(void) {
   jingle_t score = default_jingle;
-  nvs_handle handle;
+  nvs_handle_t handle;
   if (nvs_open("steam_chime", NVS_READONLY, &handle) == ESP_OK) {
     uint8_t tuning[STEAM_CHIME_TUNING_SIZE];
     size_t tuning_size = sizeof(tuning);
@@ -844,7 +844,7 @@ bool steam_jingle_autoplay(void) { return jingle_autoplay; }
 bool steam_jingle_custom(void) { return jingle_custom; }
 
 esp_err_t steam_jingle_set_autoplay(bool enabled) {
-  nvs_handle handle;
+  nvs_handle_t handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
   result = nvs_set_u8(handle, "autoplay", enabled);
@@ -858,7 +858,7 @@ esp_err_t steam_jingle_save(const uint8_t *notes, size_t size) {
   if (!saved_jingle) return ESP_ERR_INVALID_STATE;
   jingle_t score = default_jingle;
   if (size && !decode_jingle(&score, notes, size)) return ESP_ERR_INVALID_ARG;
-  nvs_handle handle;
+  nvs_handle_t handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
   result = size ? nvs_set_blob(handle, "score", notes, size) : nvs_erase_key(handle, "score");
@@ -978,7 +978,7 @@ void steam_get_qol(uint8_t config[2]) {
 
 esp_err_t steam_set_qol(const uint8_t config[2]) {
   if (config[0] > 150 || config[1] > 31) return ESP_ERR_INVALID_ARG;
-  nvs_handle handle;
+  nvs_handle_t handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
   result = nvs_set_blob(handle, "qol", config, 2);
@@ -1057,7 +1057,7 @@ unsigned steam_rumble_gain(void) { return rumble_gain; }
 
 esp_err_t steam_set_rumble_gain(unsigned gain) {
   if (gain > 100) return ESP_ERR_INVALID_ARG;
-  nvs_handle handle;
+  nvs_handle_t handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
   result = nvs_set_u8(handle, "rumble_gain", gain);
@@ -1137,7 +1137,7 @@ static void reject_link(const char *issue) {
 }
 
 static bool load_peer(esp_bd_addr_t address) {
-  nvs_handle handle;
+  nvs_handle_t handle;
   size_t size = sizeof(esp_bd_addr_t);
   esp_err_t result = nvs_open("steam_chime", NVS_READONLY, &handle);
   if (result == ESP_OK) {
@@ -1153,7 +1153,7 @@ static bool load_peer(esp_bd_addr_t address) {
 }
 
 static bool save_peer(const esp_bd_addr_t address) {
-  nvs_handle handle;
+  nvs_handle_t handle;
   if (nvs_open("steam_chime", NVS_READWRITE, &handle) != ESP_OK) return false;
   esp_err_t result = nvs_set_blob(handle, "peer", address, sizeof(esp_bd_addr_t));
   if (result == ESP_OK) result = nvs_commit(handle);
@@ -1613,7 +1613,7 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
 }
 
 void steam_init(void) {
-  nvs_handle handle;
+  nvs_handle_t handle;
   if (nvs_open("steam_chime", NVS_READONLY, &handle) == ESP_OK) {
     uint8_t qol[2];
     size_t qol_size = sizeof(qol);
@@ -1665,7 +1665,7 @@ void steam_init(void) {
   esp_ble_gap_set_security_param(ESP_BLE_SM_SET_INIT_KEY, &keys, sizeof(keys));
   esp_ble_gap_set_security_param(ESP_BLE_SM_SET_RSP_KEY, &keys, sizeof(keys));
   // Install this firmware's default once. Keep later choices and Forget across upgrades.
-  nvs_handle peer_config;
+  nvs_handle_t peer_config;
   if (nvs_open("steam_chime", NVS_READWRITE, &peer_config) == ESP_OK) {
     esp_bd_addr_t applied;
     size_t length = sizeof(applied);

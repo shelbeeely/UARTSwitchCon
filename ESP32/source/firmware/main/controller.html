@@ -432,6 +432,11 @@ The UARTSwitchCon hotspot is still available for setup and recovery.</p>
 <summary>Firmware updates</summary>
 <p id="firmware-installed"></p>
 <p id="firmware-available"></p>
+<p id="firmware-trial" role="status" hidden>Trial firmware. Test both links and choose Keep this version within three minutes.</p>
+<div class="row">
+  <button data-firmware-action="keep-firmware" type="button" hidden>Keep this version</button>
+  <button data-firmware-action="rollback" type="button" hidden>Restore previous firmware</button>
+</div>
 <p id="update-status" role="status">Connect the PiShock and phone to home Wi-Fi to check GitHub.</p>
 <div class="row">
   <button id="check-update">Check for updates</button>
@@ -2708,6 +2713,11 @@ function showQol(data) {
     configuring: 'Configuring', scanning: 'Scanning', discovering: 'Scanning', error: 'Check link'};
   quickSteam.textContent = 'Steam · ' + (brief[data.steam] || 'Disconnected');
   showOutputHosts(data);
+  trialFirmware = Boolean(data.firmware_trial);
+  document.querySelector('#firmware-trial').hidden = !trialFirmware;
+  document.querySelector('[data-firmware-action="keep-firmware"]').hidden = !trialFirmware;
+  document.querySelector('[data-firmware-action="rollback"]').hidden = !data.firmware_rollback;
+  updateInstallButton();
   document.querySelector('#firmware-installed').textContent = `Installed · ${data.version}`;
   if (!qolDirty && Array.isArray(data.steam_qol)) {
     qolCoast.value = data.steam_qol[0] * 10;
@@ -2882,9 +2892,30 @@ const checkUpdate = document.querySelector('#check-update');
 const installUpdate = document.querySelector('#install-update');
 const updateFile = document.querySelector('#update-file');
 let availableVersion;
+let trialFirmware = false;
+for (const button of document.querySelectorAll('[data-firmware-action]')) {
+  button.addEventListener('click', async () => {
+    const action = button.dataset.firmwareAction;
+    if (action === 'rollback' && !confirm('Restart into the previous firmware?')) return;
+    button.disabled = true;
+    try {
+      await manage('/' + action);
+      if (action === 'rollback') {
+        updateStatus.textContent = 'Restarting into the previous firmware…';
+        setTimeout(() => location.reload(), 8000);
+        return;
+      }
+      updateStatus.textContent = 'Firmware confirmed.';
+      await updateSettings();
+    } catch (error) {
+      updateStatus.textContent = error.message;
+    }
+    button.disabled = false;
+  });
+}
 
 function updateInstallButton() {
-  installUpdate.disabled = !availableVersion && !updateFile.files.length;
+  installUpdate.disabled = updatingFirmware || trialFirmware || (!availableVersion && !updateFile.files.length);
 }
 
 async function loadUpdateResource(url, timeout) {
