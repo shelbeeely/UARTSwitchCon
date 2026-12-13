@@ -2,10 +2,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "esp_event_loop.h"
+#include "esp_event.h"
+#include "esp_netif.h"
 #include "esp_http_server.h"
 #include "esp_wifi.h"
 #include "esp_ota_ops.h"
+#include "esp_app_desc.h"
+#include "esp_image_format.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -15,13 +18,13 @@
 #include "mdns.h"
 #include "nvs.h"
 #include "steam_ble.h"
-#include "tcpip_adapter.h"
 
 extern const char controller_html[] asm("_binary_controller_html_start");
 extern const char vice_city_txt[] asm("_binary_vice_city_txt_start");
 extern const char san_andreas_txt[] asm("_binary_san_andreas_txt_start");
 static QueueHandle_t input_queue;
-static SemaphoreHandle_t input_lock, profile_lock;
+static esp_netif_t *sta_netif;
+static SemaphoreHandle_t input_lock, profile_lock, update_lock;
 static TaskHandle_t profile_worker_handle;
 static uint8_t enabled_profiles;
 static uint32_t profile_chord;
@@ -114,7 +117,7 @@ static void macro_key(char key[3], unsigned profile, unsigned slot) {
 }
 
 static void load_macros(unsigned profile, steam_macro_t target[MACRO_SLOTS]) {
-  nvs_handle handle;
+  nvs_handle_t handle;
   if (nvs_open("steam_macros", NVS_READONLY, &handle) != ESP_OK) return;
   for (unsigned slot = 0; slot < MACRO_SLOTS; ++slot) {
     char key[3];
@@ -129,7 +132,7 @@ static void load_macros(unsigned profile, steam_macro_t target[MACRO_SLOTS]) {
 static esp_err_t save_macro(unsigned slot, const uint8_t *body, size_t size) {
   steam_macro_t replacement = {0};
   if (slot >= MACRO_SLOTS || (size && !decode_macro(&replacement, body, size))) return ESP_ERR_INVALID_ARG;
-  nvs_handle handle;
+  nvs_handle_t handle;
   esp_err_t result = nvs_open("steam_macros", NVS_READWRITE, &handle);
   if (result == ESP_OK) {
     char key[3];
@@ -182,7 +185,7 @@ static uint32_t read_chord(const uint8_t *bytes) {
 }
 
 static void load_shortcut(void) {
-  nvs_handle handle;
+  nvs_handle_t handle;
   if (nvs_open("steam_chime", NVS_READONLY, &handle) != ESP_OK) return;
   uint8_t config[4];
   size_t size = sizeof(config);
@@ -197,7 +200,7 @@ static esp_err_t save_shortcut(const uint8_t config[4]) {
   const uint32_t chord = read_chord(config + 1);
   if ((config[0] & ~15) || chord > PHYSICAL_MASK || chord == CANCEL_CHORD || chord == OUTPUT_HOST_CHORD ||
       (chord && !(chord & (chord - 1)))) return ESP_ERR_INVALID_ARG;
-  nvs_handle handle;
+  nvs_handle_t handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
   result = nvs_set_blob(handle, "profile_cycle", config, 4);
@@ -335,8 +338,8 @@ static bool local_request(httpd_req_t *req) {
   char name[32];
   snprintf(name, sizeof(name), "%s.local", hostname);
   if (!strcmp(host, name) || !strcmp(host, "192.168.4.1")) return true;
-  tcpip_adapter_ip_info_t address;
-  if (tcpip_adapter_get_ip_info(TCPIP_ADAPTER_IF_STA, &address) != ESP_OK ||
+  esp_netif_ip_info_t address;
+  if (esp_netif_get_ip_info(sta_netif, &address) != ESP_OK ||
       !address.ip.addr) return false;
   char ip[16];
   snprintf(ip, sizeof(ip), IPSTR, IP2STR(&address.ip));
@@ -573,18 +576,18 @@ bool phone_read(uint8_t input[7]) {
 
 static void reconnect(TimerHandle_t timer) {
   wifi_config_t config;
-  if (esp_wifi_get_config(ESP_IF_WIFI_STA, &config) == ESP_OK &&
+  if (esp_wifi_get_config(WIFI_IF_STA, &config) == ESP_OK &&
       config.sta.ssid[0]) {
     esp_wifi_connect();
   }
 }
 
-static esp_err_t wifi_event(void *context, system_event_t *event) {
-  if (event->event_id == SYSTEM_EVENT_STA_START ||
-      event->event_id == SYSTEM_EVENT_STA_DISCONNECTED) {
+static void wifi_event(void *context, esp_event_base_t base, int32_t id, void *data) {
+  (void)context;
+  (void)base;
+  (void)data;
+  if (id == WIFI_EVENT_STA_START || id == WIFI_EVENT_STA_DISCONNECTED)
     xTimerReset(reconnect_timer, 0);
-  }
-  return ESP_OK;
 }
 
 static esp_err_t api_info(httpd_req_t *req) {
@@ -727,17 +730,35 @@ static esp_err_t steam_control(httpd_req_t *req) {
   return httpd_resp_send(req, "", 0);
 }
 
+static bool firmware_trial(void) {
+  esp_ota_img_states_t state;
+  return esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+      state == ESP_OTA_IMG_PENDING_VERIFY;
+}
+
+static const esp_partition_t *previous_firmware(void) {
+  const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
+  esp_app_desc_t info;
+  if (!slot || esp_ota_get_partition_description(slot, &info) != ESP_OK ||
+      strcmp(info.project_name, "OpenSwitchPad") ||
+      strncmp(info.version, "pishock-ota-", sizeof("pishock-ota-") - 1)) return NULL;
+  esp_ota_img_states_t state;
+  if (esp_ota_get_state_partition(slot, &state) == ESP_OK &&
+      (state == ESP_OTA_IMG_INVALID || state == ESP_OTA_IMG_ABORTED)) return NULL;
+  return slot;
+}
+
 static esp_err_t network_status(httpd_req_t *req) {
   if (!local_request(req)) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid host");
-  tcpip_adapter_ip_info_t address;
+  esp_netif_ip_info_t address;
   wifi_ap_record_t ap;
   bool online = esp_wifi_sta_get_ap_info(&ap) == ESP_OK &&
-      tcpip_adapter_get_ip_info(TCPIP_ADAPTER_IF_STA, &address) == ESP_OK &&
+      esp_netif_get_ip_info(sta_netif, &address) == ESP_OK &&
       address.ip.addr;
   char ip[16] = "";
   if (online) snprintf(ip, sizeof(ip), IPSTR, IP2STR(&address.ip));
   wifi_config_t config;
-  bool saved = esp_wifi_get_config(ESP_IF_WIFI_STA, &config) == ESP_OK &&
+  bool saved = esp_wifi_get_config(WIFI_IF_STA, &config) == ESP_OK &&
       config.sta.ssid[0];
   xSemaphoreTake(input_lock, portMAX_DELAY);
   bool sequence_active = sequence != NULL;
@@ -799,9 +820,9 @@ static esp_err_t network_status(httpd_req_t *req) {
   }
   char response[2176];
   snprintf(response, sizeof(response),
-           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_chime_tuning\":[%u,%d,%d,%u],\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_macro_actions\":[%u,%u,%u,%u],\"steam_macro_slots\":%u,\"steam_active_pads\":[%u,%u],\"steam_left_swapped\":%s,\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u,\"steam_has_peer\":%s,\"steam_paused\":%s,\"steam_input_ms\":%d,\"switch_report_ms\":%d,\"switch_buttons\":%u,\"steam_pad_modes\":[%u,%u,%u],\"steam_rumble_gain\":%u,\"steam_saved_address\":\"%s\",\"steam_failed_step\":\"%s\",\"steam_disconnect_reason\":%d,\"steam_gatt_error\":%d,\"steam_telemetry\":{\"chunks\":%u,\"buttons\":%u,\"extra_buttons\":%u,\"triggers\":[%u,%u],\"stick\":[%d,%d],\"left_pad\":[%d,%d],\"right_pad\":[%d,%d],\"accel\":[%d,%d,%d],\"gyro\":[%d,%d,%d],\"orientation\":[%d,%d,%d,%d],\"battery_percent\":%d,\"battery_mv\":%d,\"motion_mode\":%u},\"steam_gyro_aim\":[%u,%u],\"steam_qol\":[%u,%u],\"steam_input_test\":%s,\"output_hosts\":[\"%s\",\"%s\"],\"output_host\":\"%s\",\"output_selected\":%u,\"output_auth_error\":%d,\"output_host_rejected\":%s}",
+           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_chime_tuning\":[%u,%d,%d,%u],\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_macro_actions\":[%u,%u,%u,%u],\"steam_macro_slots\":%u,\"steam_active_pads\":[%u,%u],\"steam_left_swapped\":%s,\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u,\"steam_has_peer\":%s,\"steam_paused\":%s,\"steam_input_ms\":%d,\"switch_report_ms\":%d,\"switch_buttons\":%u,\"steam_pad_modes\":[%u,%u,%u],\"steam_rumble_gain\":%u,\"steam_saved_address\":\"%s\",\"steam_failed_step\":\"%s\",\"steam_disconnect_reason\":%d,\"steam_gatt_error\":%d,\"steam_telemetry\":{\"chunks\":%u,\"buttons\":%u,\"extra_buttons\":%u,\"triggers\":[%u,%u],\"stick\":[%d,%d],\"left_pad\":[%d,%d],\"right_pad\":[%d,%d],\"accel\":[%d,%d,%d],\"gyro\":[%d,%d,%d],\"orientation\":[%d,%d,%d,%d],\"battery_percent\":%d,\"battery_mv\":%d,\"motion_mode\":%u},\"steam_gyro_aim\":[%u,%u],\"steam_qol\":[%u,%u],\"steam_input_test\":%s,\"output_hosts\":[\"%s\",\"%s\"],\"output_host\":\"%s\",\"output_selected\":%u,\"output_auth_error\":%d,\"output_host_rejected\":%s,\"firmware_trial\":%s,\"firmware_rollback\":%s}",
            ip, hostname, saved ? "true" : "false",
-           esp_ota_get_app_description()->version,
+           esp_app_get_description()->version,
            phone_switch_connected() ? "true" : "false",
            sequence_active ? "true" : "false", steam_status(),
            steam_rumble_enabled() ? "true" : "false",
@@ -824,7 +845,8 @@ static esp_err_t network_status(httpd_req_t *req) {
            telemetry.battery_percent, telemetry.battery_mv, telemetry.motion_mode,
            (unsigned)gyro_aim[0], (unsigned)gyro_aim[1],
            (unsigned)qol[0], (unsigned)qol[1], testing ? "true" : "false",
-           host_text[0], host_text[1], host_text[2], selected, host_error, host_rejected ? "true" : "false");
+           host_text[0], host_text[1], host_text[2], selected, host_error, host_rejected ? "true" : "false",
+           firmware_trial() ? "true" : "false", previous_firmware() ? "true" : "false");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_type(req, "application/json");
   return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
@@ -851,7 +873,7 @@ static esp_err_t save_network(httpd_req_t *req) {
   memcpy(config.sta.password, body + 2 + ssid_len, password_len);
   config.sta.threshold.rssi = -127;
   if (password_len) config.sta.threshold.authmode = WIFI_AUTH_WPA_PSK;
-  if (esp_wifi_set_config(ESP_IF_WIFI_STA, &config) != ESP_OK) {
+  if (esp_wifi_set_config(WIFI_IF_STA, &config) != ESP_OK) {
     return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not save Wi-Fi settings");
   }
   esp_err_t result = httpd_resp_send(req, "", 0);
@@ -890,9 +912,9 @@ static esp_err_t update_error(httpd_req_t *req, const char *stage, esp_err_t res
   return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, message);
 }
 
-static esp_err_t install_update(httpd_req_t *req) {
+static esp_err_t install_image(httpd_req_t *req) {
   const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
-  if (!management_request(req) || !target ||
+  if (!management_request(req) || firmware_trial() || !target ||
       req->content_len < 4096 || req->content_len > target->size) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid PiShock firmware upload");
   }
@@ -907,7 +929,7 @@ static esp_err_t install_update(httpd_req_t *req) {
   esp_app_desc_t image;
   memcpy(&image, buffer + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t),
          sizeof(image));
-  const esp_app_desc_t *running = esp_ota_get_app_description();
+  const esp_app_desc_t *running = esp_app_get_description();
   if (buffer[0] != ESP_IMAGE_HEADER_MAGIC || image.magic_word != ESP_APP_DESC_MAGIC_WORD ||
       strncmp(image.project_name, running->project_name, sizeof(image.project_name)) ||
       strncmp(image.version, "pishock-ota-", sizeof("pishock-ota-") - 1)) {
@@ -930,9 +952,11 @@ static esp_err_t install_update(httpd_req_t *req) {
       break;
     }
   }
-  // This SDK releases the update handle in esp_ota_end even on failure.
+  if (result != ESP_OK) {
+    esp_ota_abort(update);
+    return update_error(req, stage, result);
+  }
   esp_err_t verification = esp_ota_end(update);
-  if (result != ESP_OK) return update_error(req, stage, result);
   if (verification != ESP_OK) return update_error(req, "image verification", verification);
   result = esp_ota_set_boot_partition(target);
   if (result != ESP_OK) return update_error(req, "selecting the new boot slot", result);
@@ -942,18 +966,67 @@ static esp_err_t install_update(httpd_req_t *req) {
   return ESP_OK;
 }
 
+static esp_err_t install_update(httpd_req_t *req) {
+  xSemaphoreTake(update_lock, portMAX_DELAY);
+  const esp_err_t result = install_image(req);
+  xSemaphoreGive(update_lock);
+  return result;
+}
+
+static esp_err_t keep_firmware(httpd_req_t *req) {
+  if (!management_request(req) || req->content_len) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid firmware confirmation");
+  }
+  xSemaphoreTake(update_lock, portMAX_DELAY);
+  const esp_err_t result = firmware_trial() ? esp_ota_mark_app_valid_cancel_rollback() : ESP_OK;
+  xSemaphoreGive(update_lock);
+  if (result != ESP_OK) return update_error(req, "confirming firmware", result);
+  return httpd_resp_send(req, "", 0);
+}
+
+static esp_err_t rollback_firmware(httpd_req_t *req) {
+  if (!management_request(req) || req->content_len) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid rollback request");
+  }
+  xSemaphoreTake(update_lock, portMAX_DELAY);
+  const esp_partition_t *slot = previous_firmware();
+  const esp_err_t result = slot ? esp_ota_set_boot_partition(slot) : ESP_ERR_NOT_FOUND;
+  if (result != ESP_OK) {
+    xSemaphoreGive(update_lock);
+    return update_error(req, "selecting the previous slot", result);
+  }
+  httpd_resp_send(req, "", 0);
+  vTaskDelay(pdMS_TO_TICKS(500));
+  esp_restart();
+  return ESP_OK;
+}
+
+static void firmware_trial_timer(void *unused) {
+  (void)unused;
+  vTaskDelay(pdMS_TO_TICKS(180000));
+  xSemaphoreTake(update_lock, portMAX_DELAY);
+  if (firmware_trial() && esp_ota_check_rollback_is_possible())
+    esp_ota_mark_app_invalid_rollback_and_reboot();
+  xSemaphoreGive(update_lock);
+  vTaskDelete(NULL);
+}
+
 void phone_start(void) {
   input_queue = xQueueCreate(1, 7);
   input_lock = xSemaphoreCreateMutex();
   profile_lock = xSemaphoreCreateMutex();
+  update_lock = xSemaphoreCreateMutex();
   load_macros(steam_profile(), macros);
   reconnect_timer = xTimerCreate("join-wifi", pdMS_TO_TICKS(4000), pdFALSE, NULL, reconnect);
-  if (!input_queue || !input_lock || !profile_lock || !reconnect_timer) return;
+  if (!input_queue || !input_lock || !profile_lock || !update_lock || !reconnect_timer) return;
   load_shortcut();
   phone_load_hosts();
   xTaskCreate(profile_worker, "profile_cycle", 4096, NULL, 3, &profile_worker_handle);
-  tcpip_adapter_init();
-  ESP_ERROR_CHECK(esp_event_loop_init(wifi_event, NULL));
+  ESP_ERROR_CHECK(esp_netif_init());
+  ESP_ERROR_CHECK(esp_event_loop_create_default());
+  sta_netif = esp_netif_create_default_wifi_sta();
+  esp_netif_create_default_wifi_ap();
+  ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL));
   wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
   ESP_ERROR_CHECK(esp_wifi_init(&init));
   ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_FLASH));
@@ -967,13 +1040,13 @@ void phone_start(void) {
       .authmode = WIFI_AUTH_WPA2_PSK,
     },
   };
-  ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_AP, &config));
+  ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &config));
   uint8_t mac[6];
-  if (esp_wifi_get_mac(ESP_IF_WIFI_STA, mac) == ESP_OK) {
+  if (esp_wifi_get_mac(WIFI_IF_STA, mac) == ESP_OK) {
     snprintf(hostname, sizeof(hostname), "uartswitchcon-%02x%02x%02x", mac[3], mac[4], mac[5]);
   }
+  ESP_ERROR_CHECK(esp_netif_set_hostname(sta_netif, hostname));
   ESP_ERROR_CHECK(esp_wifi_start());
-  tcpip_adapter_set_hostname(TCPIP_ADAPTER_IF_STA, hostname);
   if (mdns_init() == ESP_OK) {
     mdns_hostname_set(hostname);
     mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
@@ -983,7 +1056,7 @@ void phone_start(void) {
   httpd_handle_t server = NULL;
   httpd_config_t http = HTTPD_DEFAULT_CONFIG();
   http.stack_size = 6144;
-  http.max_uri_handlers = 11;
+  http.max_uri_handlers = 13;
   http.recv_wait_timeout = 1;
   http.send_wait_timeout = 1;
   ESP_ERROR_CHECK(httpd_start(&server, &http));
@@ -1016,10 +1089,11 @@ void phone_start(void) {
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &steam));
   const httpd_uri_t update = {.uri = "/update", .method = HTTP_POST, .handler = install_update};
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &update));
-  esp_ota_img_states_t state;
-  if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
-      state == ESP_OTA_IMG_PENDING_VERIFY) {
-    ESP_ERROR_CHECK(esp_ota_mark_app_valid_cancel_rollback());
-  }
+  const httpd_uri_t keep = {.uri = "/keep-firmware", .method = HTTP_POST, .handler = keep_firmware};
+  const httpd_uri_t rollback = {.uri = "/rollback", .method = HTTP_POST, .handler = rollback_firmware};
+  ESP_ERROR_CHECK(httpd_register_uri_handler(server, &keep));
+  ESP_ERROR_CHECK(httpd_register_uri_handler(server, &rollback));
+  if (firmware_trial() && esp_ota_check_rollback_is_possible())
+    xTaskCreate(firmware_trial_timer, "ota_trial", 3072, NULL, 2, NULL);
 }
 #endif

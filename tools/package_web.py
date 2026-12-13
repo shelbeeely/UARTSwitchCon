@@ -16,6 +16,8 @@ def package(root, destination, revision):
     )
     partition_name = config["CONFIG_PARTITION_TABLE_FILENAME"].strip('"')
     partition = build / Path(partition_name).with_suffix(".bin")
+    if not partition.is_file():
+        partition = build / "partition_table/partition-table.bin"
     table = partition.read_bytes()
     entries = {
         (kind, subtype): (offset, size)
