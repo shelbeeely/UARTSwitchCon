@@ -527,7 +527,8 @@ static esp_err_t steam_control(httpd_req_t *req) {
       (command == 21 && size != 2) ||
       (command == 22 && size != 4) ||
       (command == 23 && size != 2) ||
-      (command != 0 && command != 9 && command != 10 && command != 12 && command != 13 && command != 14 && command != 15 && command != 16 && command != 21 && command != 22 && command != 23 && size != 1)) {
+      ((command == 26 || command == 27) && size != 1 + STEAM_CHIME_TUNING_SIZE) ||
+      (command != 26 && command != 27 && command != 0 && command != 9 && command != 10 && command != 12 && command != 13 && command != 14 && command != 15 && command != 16 && command != 21 && command != 22 && command != 23 && size != 1)) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Steam Controller payload");
   }
   xSemaphoreTake(profile_lock, portMAX_DELAY);
@@ -573,6 +574,8 @@ static esp_err_t steam_control(httpd_req_t *req) {
     case 22: result = steam_set_pad_modes(body + 1); break;
     case 23: result = steam_set_rumble_gain(body[1]); break;
     case 24: result = steam_scan_nearby(); break;
+    case 26: result = steam_jingle_preview(body + 1); break;
+    case 27: result = steam_jingle_set_tuning(body + 1); break;
     default: result = ESP_ERR_INVALID_ARG; break;
   }
   xSemaphoreGive(profile_lock);
@@ -625,15 +628,18 @@ static esp_err_t network_status(httpd_req_t *req) {
              (unsigned)peer[0], (unsigned)peer[1], (unsigned)peer[2],
              (unsigned)peer[3], (unsigned)peer[4], (unsigned)peer[5]);
   }
-  char response[1200];
+  uint8_t tuning[STEAM_CHIME_TUNING_SIZE];
+  steam_jingle_get_tuning(tuning);
+  char response[1280];
   snprintf(response, sizeof(response),
-           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u,\"steam_has_peer\":%s,\"steam_paused\":%s,\"steam_input_ms\":%d,\"switch_report_ms\":%d,\"switch_buttons\":%u,\"steam_pad_modes\":[%u,%u,%u],\"steam_rumble_gain\":%u,\"steam_saved_address\":\"%s\",\"steam_failed_step\":\"%s\",\"steam_disconnect_reason\":%d,\"steam_gatt_error\":%d}",
+           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_chime_tuning\":[%u,%d,%d,%u],\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u,\"steam_has_peer\":%s,\"steam_paused\":%s,\"steam_input_ms\":%d,\"switch_report_ms\":%d,\"switch_buttons\":%u,\"steam_pad_modes\":[%u,%u,%u],\"steam_rumble_gain\":%u,\"steam_saved_address\":\"%s\",\"steam_failed_step\":\"%s\",\"steam_disconnect_reason\":%d,\"steam_gatt_error\":%d}",
            ip, hostname, saved ? "true" : "false",
            esp_ota_get_app_description()->version,
            phone_switch_connected() ? "true" : "false",
            sequence_active ? "true" : "false", steam_status(),
            steam_rumble_enabled() ? "true" : "false",
            steam_jingle_autoplay() ? "true" : "false", steam_jingle_custom() ? "true" : "false",
+           (unsigned)tuning[0], (int)tuning[1] - 24, (int)tuning[2] - 24, (unsigned)tuning[3],
            steam.step, steam.issue, steam.advertisements, steam.rssi, mapping, pressed, chords[0], chords[1], chords[2], chords[3], steam_profile(),
            (unsigned)trackpad[0], (unsigned)trackpad[1], (unsigned)trackpad[2],
            position & 255, position >> 8, cycle_profiles, cycle_chord,

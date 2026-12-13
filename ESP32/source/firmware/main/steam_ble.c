@@ -51,7 +51,38 @@ typedef struct {
 typedef struct {
   uint32_t link;
   jingle_t score;
+  uint8_t tuning[STEAM_CHIME_TUNING_SIZE];
 } jingle_request_t;
+
+static portMUX_TYPE tuning_lock = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t chime_tuning[STEAM_CHIME_TUNING_SIZE] = {100, 24, 24, 20};
+
+static bool valid_tuning(const uint8_t *tuning) {
+  return tuning[0] >= 70 && tuning[0] <= 130 &&
+      tuning[1] <= 24 && tuning[2] <= 24 && tuning[3] <= 80;
+}
+
+void steam_jingle_get_tuning(uint8_t tuning[STEAM_CHIME_TUNING_SIZE]) {
+  portENTER_CRITICAL(&tuning_lock);
+  memcpy(tuning, chime_tuning, sizeof(chime_tuning));
+  portEXIT_CRITICAL(&tuning_lock);
+}
+
+esp_err_t steam_jingle_set_tuning(const uint8_t *tuning) {
+  if (!valid_tuning(tuning)) return ESP_ERR_INVALID_ARG;
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
+  if (result != ESP_OK) return result;
+  result = nvs_set_blob(handle, "tuning", tuning, sizeof(chime_tuning));
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  if (result == ESP_OK) {
+    portENTER_CRITICAL(&tuning_lock);
+    memcpy(chime_tuning, tuning, sizeof(chime_tuning));
+    portEXIT_CRITICAL(&tuning_lock);
+  }
+  return result;
+}
 
 // Dragonborn - Optimized Connection Chime, 112 BPM.
 // Each note stores its MIDI pitch and little-endian duration in milliseconds.
@@ -463,6 +494,14 @@ static void load_jingle(void) {
   jingle_t score = default_jingle;
   nvs_handle handle;
   if (nvs_open("steam_chime", NVS_READONLY, &handle) == ESP_OK) {
+    uint8_t tuning[STEAM_CHIME_TUNING_SIZE];
+    size_t tuning_size = sizeof(tuning);
+    if (nvs_get_blob(handle, "tuning", tuning, &tuning_size) == ESP_OK &&
+        tuning_size == sizeof(tuning) && valid_tuning(tuning)) {
+      portENTER_CRITICAL(&tuning_lock);
+      memcpy(chime_tuning, tuning, sizeof(chime_tuning));
+      portEXIT_CRITICAL(&tuning_lock);
+    }
     uint8_t autoplay;
     if (nvs_get_u8(handle, "autoplay", &autoplay) == ESP_OK) jingle_autoplay = autoplay != 0;
     uint8_t notes[STEAM_JINGLE_MAX_BYTES];
@@ -507,21 +546,36 @@ esp_err_t steam_jingle_save(const uint8_t *notes, size_t size) {
   return result;
 }
 
-esp_err_t steam_jingle_play(void) {
+esp_err_t steam_jingle_preview(const uint8_t *tuning) {
+  if (!valid_tuning(tuning)) return ESP_ERR_INVALID_ARG;
   if (state != READY || !pending_jingle) return ESP_ERR_INVALID_STATE;
   jingle_request_t request = {.link = link_generation};
   if (xQueuePeek(saved_jingle, &request.score, 0) != pdTRUE) return ESP_ERR_INVALID_STATE;
+  memcpy(request.tuning, tuning, sizeof(request.tuning));
   xQueueOverwrite(pending_jingle, &request);
   return ESP_OK;
 }
 
-static esp_err_t play_note(unsigned pad, unsigned pitch, unsigned duration) {
-  if (!pitch || duration <= 20) return ESP_OK;
+esp_err_t steam_jingle_play(void) {
+  uint8_t tuning[STEAM_CHIME_TUNING_SIZE];
+  steam_jingle_get_tuning(tuning);
+  return steam_jingle_preview(tuning);
+}
+
+static unsigned tuned_time(unsigned time, unsigned tempo) {
+  return (100 * time + tempo / 2) / tempo;
+}
+
+static esp_err_t play_note(unsigned pad, unsigned pitch, unsigned duration,
+                           const uint8_t *tuning) {
+  if (!pitch) return ESP_OK;
+  const unsigned gap = tuning[3] < duration / 2 ? tuning[3] : duration / 2;
   const unsigned semitones = pitch - 48;
   const unsigned period = half_period_us[semitones % 12] >> (semitones / 12);
-  const unsigned cycles = (duration - 20) * 1000 / period / 2;
+  const unsigned cycles = (duration - gap) * 1000 / period / 2;
+  if (!cycles) return ESP_OK;
   uint8_t command[] = {0x8f, 8, pad, period, period >> 8, period, period >> 8,
-                       cycles, cycles >> 8, 0};
+                       cycles, cycles >> 8, (uint8_t)((int)tuning[1 + pad] - 24)};
   return feature(command, sizeof(command));
 }
 
@@ -539,7 +593,7 @@ static void play_score(const jingle_request_t *request) {
     const bool finished = next > STEAM_JINGLE_MAX_MS;
     if (finished) next = due[LEFT_PAD] > due[RIGHT_PAD] ? due[LEFT_PAD] : due[RIGHT_PAD];
     const TickType_t elapsed = xTaskGetTickCount() - start;
-    const TickType_t target = pdMS_TO_TICKS(next);
+    const TickType_t target = pdMS_TO_TICKS(tuned_time(next, request->tuning[0]));
     if (target > elapsed) vTaskDelay(target - elapsed);
     if (finished || state != READY || link_generation != request->link) return;
 
@@ -548,7 +602,9 @@ static void play_score(const jingle_request_t *request) {
       if (index[pad] >= track->length || due[pad] != next) continue;
       const uint8_t *note = track->notes + index[pad];
       const unsigned duration = read16(note + 1);
-      if (play_note(pad, note[0], duration) != ESP_OK) return;
+      const unsigned tuned_duration = tuned_time(next + duration, request->tuning[0]) -
+                                      tuned_time(next, request->tuning[0]);
+      if (play_note(pad, note[0], tuned_duration, request->tuning) != ESP_OK) return;
       due[pad] += duration;
       index[pad] += 3;
     }
@@ -593,6 +649,7 @@ bool steam_rumble_enabled(void) {
 static esp_err_t pulse_pad(unsigned pad, unsigned hz, unsigned duration) {
   const unsigned period = 500000 / hz;
   const unsigned cycles = (hz * duration + 999) / 1000;
+  if (!cycles) return ESP_OK;
   uint8_t command[] = {0x8f, 8, pad, period, period >> 8, period, period >> 8,
                        cycles, cycles >> 8, 0};
   return feature(command, sizeof(command));
