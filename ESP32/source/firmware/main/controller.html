@@ -465,6 +465,12 @@ If the console asks, press and hold L + R below.</p>
     <p id="capture-macro-status" role="status"></p>
     <div class="steam-map" id="steam-macro-buttons"></div>
   </fieldset>
+  <label>Action <select id="steam-macro-action">
+    <option value="0">Play button sequence</option>
+    <option value="1">Toggle right trackball</option>
+    <option value="2">Cycle left pad mode</option>
+    <option value="3">Cycle right pad mode</option>
+  </select></label>
   <label>Button sequence <textarea id="steam-macro-sequence" required placeholder="L R A DOWN"></textarea></label>
   <div class="row">
     <button type="button" id="steam-macro-preview">Preview sequence</button>
@@ -481,10 +487,10 @@ If the console asks, press and hold L + R below.</p>
 <summary>Trackpads</summary>
 <form id="steam-trackpad-form">
   <label>Left pad mode
-    <select id="steam-left-mode"><option value="0">D-pad on click</option><option value="1">D-pad on touch</option><option value="2">Left stick on touch</option></select>
+    <select id="steam-left-mode"><option value="0">D-pad on click</option><option value="1">D-pad on touch</option><option value="2">Left stick on touch</option><option value="3">Off</option></select>
   </label>
   <label>Right pad mode
-    <select id="steam-right-mode"><option value="0">Right stick</option><option value="1">Trackball camera</option><option value="2">D-pad on touch</option></select>
+    <select id="steam-right-mode"><option value="0">Right stick</option><option value="1">Trackball camera</option><option value="2">D-pad on touch</option><option value="3">Horizontal camera</option><option value="4">Off</option></select>
   </label>
   <label>Touch and click feedback (%) <input id="steam-pad-feedback" type="number" min="0" max="100" required></label>
   <label>Sensitivity (%) <input id="steam-pad-gain" type="number" min="25" max="200" required></label>
@@ -492,6 +498,7 @@ If the console asks, press and hold L + R below.</p>
   <label><input id="steam-pad-invert" type="checkbox"> Invert vertical look</label>
   <button type="submit">Save for this profile</button>
 </form>
+<p id="steam-active-pads"></p>
 <p id="steam-pad-position" role="status"></p>
 <p id="steam-pad-status" role="status"></p>
 </details>
@@ -1464,6 +1471,8 @@ function resetProfileEditors() {
   steamMapStatus.textContent = '';
   macroStatus.textContent = '';
   macroSequence.value = '';
+  macroAction.value = '0';
+  showMacroAction();
   macroButtons.forEach(button => { button.checked = false; });
 }
 
@@ -1512,6 +1521,15 @@ steamMapReset.addEventListener('click', () => saveSteamMap(11));
 const macroForm = document.querySelector('#steam-macro-form');
 const macroSlot = document.querySelector('#steam-macro-slot');
 const macroSequence = document.querySelector('#steam-macro-sequence');
+const macroAction = document.querySelector('#steam-macro-action');
+const macroSequenceControls = [macroSequence.closest('label'), document.querySelector('#steam-macro-preview'),
+  document.querySelector('#steam-macro-copy')];
+let deviceActions = [];
+function showMacroAction() {
+  macroSequence.required = macroAction.value === '0';
+  macroSequenceControls.forEach(control => { control.hidden = !macroSequence.required; });
+}
+macroAction.addEventListener('change', showMacroAction);
 const macroSave = document.querySelector('#steam-macro-save');
 const macroRemove = document.querySelector('#steam-macro-remove');
 const macroStatus = document.querySelector('#steam-macro-status');
@@ -1532,7 +1550,8 @@ const macroButtons = steamInputNames.map((name, index) => {
 function showSteamMacros() {
   const chord = deviceChords[Number(macroSlot.value)] || 0;
   const current = chord ? steamInputNames.filter((_, index) => chord & (1 << index)).join(' + ') : 'No trigger saved';
-  macroCurrent.textContent = current;
+  const savedAction = deviceActions[Number(macroSlot.value)];
+  macroCurrent.textContent = savedAction ? current + ' · ' + macroAction.options[savedAction].textContent : current;
   macroSave.disabled = changingProfile || deviceChords.length !== 4 || macroBusy;
   macroRemove.disabled = changingProfile || !chord || macroBusy;
 }
@@ -1540,6 +1559,8 @@ macroSlot.addEventListener('change', () => {
   const chord = deviceChords[Number(macroSlot.value)] || 0;
   macroButtons.forEach(checkbox => { checkbox.checked = Boolean(chord & Number(checkbox.value)); });
   macroSequence.value = '';
+  macroAction.value = deviceActions[Number(macroSlot.value)] || 0;
+  showMacroAction();
   showSteamMacros();
 });
 function selectedCheat() {
@@ -1574,7 +1595,7 @@ async function submitSteamMacro(remove) {
           ((saved & chord) === saved || (saved & chord) === chord))) {
         throw new Error('This trigger overlaps another macro in this profile.');
       }
-      const phases = draftMacroPhases();
+      const phases = Number(macroAction.value) ? [Number(macroAction.value)] : draftMacroPhases();
       if (phases.length > 1000) throw new Error('Use a shorter sequence for an on-device macro.');
       body = new Uint8Array([12, slot, chord & 255, (chord >> 8) & 255, chord >> 16, ...phases]);
     }
@@ -1835,10 +1856,10 @@ async function readProfileBackup() {
   });
   if (!response.ok) throw new Error(await response.text());
   const data = new Uint8Array(await response.arrayBuffer());
-  if (![1, 2].includes(data[0]) || data.length < (data[0] === 2 ? 47 : 44)) throw new Error('Unknown profile backup format.');
+  if (![1, 2, 3].includes(data[0]) || data.length < (data[0] >= 2 ? 47 : 44)) throw new Error('Unknown profile backup format.');
   const backup = {version: data[0], map: [...data.slice(1, 21)], trackpad: [...data.slice(21, 24)], macros: []};
   let index = 24;
-  if (backup.version === 2) {
+  if (backup.version >= 2) {
     backup.pads = [...data.slice(24, 27)];
     index = 27;
   }
@@ -1855,8 +1876,8 @@ async function readProfileBackup() {
 function validateBackup(backup) {
   const integers = (items, count, max) => Array.isArray(items) && items.length === count &&
     items.every(value => Number.isInteger(value) && value >= 0 && value <= max);
-  if (![1, 2].includes(backup?.version) ||
-      (backup.version === 2 && (!integers(backup.pads, 3, 100) || backup.pads[0] > 2 || backup.pads[1] > 2)) ||
+  if (![1, 2, 3].includes(backup?.version) ||
+      (backup.version >= 2 && (!integers(backup.pads, 3, 100) || backup.pads[0] > 3 || backup.pads[1] > 4)) ||
       !integers(backup.map, 20, 19) ||
       backup.map.some((value, index) => value === 19 && index !== 17) ||
       !integers(backup.trackpad, 3, 200) || backup.trackpad[0] < 25 ||
@@ -1866,9 +1887,12 @@ function validateBackup(backup) {
   }
   for (const macro of backup.macros) {
     if (!macro || !Number.isInteger(macro.chord) || macro.chord < 0 || macro.chord > 0xfffff ||
-        !Array.isArray(macro.phases) || macro.phases.length > 1000 || macro.phases.length % 5 ||
+        !Array.isArray(macro.phases) || macro.phases.length > 1000 ||
         !integers(macro.phases, macro.phases.length, 255) ||
         Boolean(macro.phases.length) !== Boolean(macro.chord)) throw new Error('Invalid macro in profile backup.');
+    if (backup.version === 3 && macro.phases.length === 1 &&
+        macro.phases[0] >= 1 && macro.phases[0] <= 3) continue;
+    if (macro.phases.length % 5) throw new Error('Invalid macro timing in profile backup.');
     let total = 0;
     for (let i = 0; i < macro.phases.length; i += 5) {
       const duration = macro.phases[i + 3] + 256 * macro.phases[i + 4];
@@ -1884,7 +1908,7 @@ async function restoreProfileBackup(backup, target) {
   validateBackup(backup);
   if (!Number.isInteger(target) || target < 0 || target > 3) throw new Error('Select a target profile.');
   const body = [18, target, backup.version, ...backup.map, ...backup.trackpad];
-  if (backup.version === 2) body.push(...backup.pads);
+  if (backup.version >= 2) body.push(...backup.pads);
   for (const {chord, phases} of backup.macros) {
     body.push(phases.length & 255, phases.length >> 8, chord & 255, (chord >> 8) & 255, chord >> 16, ...phases);
   }
@@ -2181,6 +2205,12 @@ async function updateSettings() {
     }
     showSteamMap(data);
     deviceChords = Array.isArray(data.steam_macros) ? data.steam_macros : [];
+    deviceActions = Array.isArray(data.steam_macro_actions) ? data.steam_macro_actions : [];
+    if (Array.isArray(data.steam_active_pads)) {
+      const [left, right] = data.steam_active_pads;
+      document.querySelector('#steam-active-pads').textContent =
+        `Active modes · Left: ${trackpadLeftMode.options[left].textContent} · Right: ${trackpadRightMode.options[right].textContent}`;
+    }
     showSteamMacros();
     showProfileTools(data);
     showLinkMonitor(data);

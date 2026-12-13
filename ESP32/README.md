@@ -255,8 +255,11 @@ report accepted for submission by the Switch HID stack.
 
 The left pad supports click or touch D-pad and left-stick emulation. The
 right pad supports an absolute right stick, relative trackball movement,
-or a touch D-pad. Trackball mode derives stick deflection from swipe speed
-and decays back to center. Touch and click feedback has a per-profile
+a touch D-pad, or horizontal-only camera aiming. Either pad can be turned off.
+In **Macro triggers**, choose either paddle and bind **Toggle right trackball**,
+**Cycle left pad mode**, or **Cycle right pad mode**. A press changes the active
+mode until it is changed again or the profile is reloaded. Trackball mode derives
+stick deflection from swipe speed and coasts for up to 450 ms after release. Touch and click feedback has a per-profile
 strength setting. Switch HD Rumble is translated independently per side
 using the dominant encoded band for each actuator. The strength control
 limits pulse duration on the Steam Controller.

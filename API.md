@@ -92,7 +92,7 @@ Steam Controller pairing diagnostics in `GET /status` include `steam_step`, `ste
 
 Command 10 sets the 20 button bindings in Steam report bit order (bits 0–18, then stick click at bit 22). Outputs 0–19 are unassigned, Y, B, A, X, L, R, ZL, ZR, Minus, Plus, L3, R3, Home, Capture, Up, Down, Right, Left, and trackpad-position D-pad (left trackpad click only). Command 11 restores defaults. The device stores the mapping in NVS. Status includes the mapping as hexadecimal bytes in `steam_map` and held inputs as a bitmask in `steam_pressed`.
 
-Command 12 saves a Steam macro. Send a slot byte (0–3), a three-byte little-endian physical input mask in mapping order, and 5–1000 bytes of normal sequence phases. Command 13 deletes the slot named by its single payload byte. Status publishes the four trigger masks in `steam_macros`, with zero for an empty slot. A held trigger runs once until released.
+Command 12 saves a Steam macro. Send a slot byte (0–3), a three-byte little-endian physical input mask in mapping order, and either 5–1000 bytes of normal sequence phases or a one-byte pad action. Pad actions are 1 to toggle the right pad between Right stick and Trackball camera, 2 to cycle left pad modes, and 3 to cycle right pad modes. Status lists saved macro actions in `steam_macro_actions` and current left/right modes in `steam_active_pads`. Command 13 deletes the slot named by its single payload byte. Status publishes the four trigger masks in `steam_macros`, with zero for an empty slot. A held trigger runs once until released.
 
 Command 14 selects the active game profile. Send the profile ID as one byte
 after the command. IDs are 0 for General, 1 for Vice City, 2 for San Andreas
@@ -104,18 +104,19 @@ mapping and macro storage keys.
 Steam command 15 saves three trackpad bytes (gain 25–200%, dead zone 0–35%,
 invert 0–1). Command 16 saves a one-byte enabled-profile bitmask followed by
 a three-byte little-endian physical chord. Command 17 exports the active
-profile as a binary response: version byte 1, 20 map bytes, three trackpad
-bytes, then four records with a two-byte little-endian phase size, a
-three-byte chord, and phase data. Command 18 takes a target profile byte
-followed by the same export data. Restoring or copying activates the target.
+profile as a binary response with version byte 3, 20 map bytes, three
+trackpad tuning bytes, three pad mode bytes, and four macro records. Each
+record begins with a two-byte little-endian payload size and three-byte chord
+followed by the same sequence or pad action payload as command 12.
+Command 18 takes a target profile byte followed by the export data. Versions
+1 and 2 remain importable. Version 1 omits the three pad mode bytes and both
+older versions store only sequences. Restoring or copying activates the target.
 
 Steam commands 19 and 20 forget or reconnect the remembered BLE controller.
 Command 21 takes 0 (resume) or 1 (pause background reconnect). Command 22
-saves left pad mode (click D-pad, touch D-pad, left stick), right pad mode
-(right stick, trackball, touch D-pad), and touch/click strength (0–100).
-Command 23 saves the global Switch rumble strength (0–100). Version 2
-profile backups insert the three pad mode bytes after the trackpad tuning.
-Version 1 backups remain importable.
+saves left pad mode (click D-pad, touch D-pad, left stick, off), right pad mode
+(right stick, trackball, touch D-pad, horizontal camera, off), and touch/click
+strength (0–100). Command 23 saves global Switch rumble strength (0–100).
 
 Steam command 24 starts a nearby BLE discovery scan. Discovery does not
 connect to devices. Command 25 returns the most recent scan entries as
