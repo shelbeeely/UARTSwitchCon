@@ -603,7 +603,8 @@ static esp_err_t steam_control(httpd_req_t *req) {
       (command == 21 && size != 2) ||
       (command == 22 && size != 4) ||
       ((command == 23 || command == 28 || command == 29 || command == 30) && size != 2) ||
-      (command != 0 && command != 9 && command != 10 && command != 12 && command != 13 && command != 14 && command != 15 && command != 16 && command != 21 && command != 22 && command != 23 && command != 28 && command != 29 && command != 30 && size != 1)) {
+      ((command == 26 || command == 27) && size != 1 + STEAM_CHIME_TUNING_SIZE) ||
+      (command != 26 && command != 27 && command != 0 && command != 9 && command != 10 && command != 12 && command != 13 && command != 14 && command != 15 && command != 16 && command != 21 && command != 22 && command != 23 && command != 28 && command != 29 && command != 30 && size != 1)) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Steam Controller payload");
   }
   xSemaphoreTake(profile_lock, portMAX_DELAY);
@@ -649,6 +650,8 @@ static esp_err_t steam_control(httpd_req_t *req) {
     case 22: result = steam_set_pad_modes(body + 1); break;
     case 23: result = steam_set_rumble_gain(body[1]); break;
     case 24: result = steam_scan_nearby(); break;
+    case 26: result = steam_jingle_preview(body + 1); break;
+    case 27: result = steam_jingle_set_tuning(body + 1); break;
     case 29: result = steam_set_motion_mode(body[1]); break;
     case 30: result = steam_set_logo_brightness(body[1]); break;
     case 28:
@@ -715,15 +718,18 @@ static esp_err_t network_status(httpd_req_t *req) {
   uint8_t active_modes[3];
   steam_active_pad_modes(active_modes);
   const steam_telemetry_t telemetry = steam_telemetry();
-  char response[1700];
+  uint8_t tuning[STEAM_CHIME_TUNING_SIZE];
+  steam_jingle_get_tuning(tuning);
+  char response[1780];
   snprintf(response, sizeof(response),
-           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_macro_actions\":[%u,%u,%u,%u],\"steam_macro_slots\":%u,\"steam_active_pads\":[%u,%u],\"steam_left_swapped\":%s,\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u,\"steam_has_peer\":%s,\"steam_paused\":%s,\"steam_input_ms\":%d,\"switch_report_ms\":%d,\"switch_buttons\":%u,\"steam_pad_modes\":[%u,%u,%u],\"steam_rumble_gain\":%u,\"steam_saved_address\":\"%s\",\"steam_failed_step\":\"%s\",\"steam_disconnect_reason\":%d,\"steam_gatt_error\":%d,\"steam_telemetry\":{\"chunks\":%u,\"buttons\":%u,\"extra_buttons\":%u,\"triggers\":[%u,%u],\"stick\":[%d,%d],\"left_pad\":[%d,%d],\"right_pad\":[%d,%d],\"accel\":[%d,%d,%d],\"gyro\":[%d,%d,%d],\"orientation\":[%d,%d,%d,%d],\"battery_percent\":%d,\"battery_mv\":%d,\"motion_mode\":%u}}",
+           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_chime_tuning\":[%u,%d,%d,%u],\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_macro_actions\":[%u,%u,%u,%u],\"steam_macro_slots\":%u,\"steam_active_pads\":[%u,%u],\"steam_left_swapped\":%s,\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u,\"steam_has_peer\":%s,\"steam_paused\":%s,\"steam_input_ms\":%d,\"switch_report_ms\":%d,\"switch_buttons\":%u,\"steam_pad_modes\":[%u,%u,%u],\"steam_rumble_gain\":%u,\"steam_saved_address\":\"%s\",\"steam_failed_step\":\"%s\",\"steam_disconnect_reason\":%d,\"steam_gatt_error\":%d,\"steam_telemetry\":{\"chunks\":%u,\"buttons\":%u,\"extra_buttons\":%u,\"triggers\":[%u,%u],\"stick\":[%d,%d],\"left_pad\":[%d,%d],\"right_pad\":[%d,%d],\"accel\":[%d,%d,%d],\"gyro\":[%d,%d,%d],\"orientation\":[%d,%d,%d,%d],\"battery_percent\":%d,\"battery_mv\":%d,\"motion_mode\":%u}}",
            ip, hostname, saved ? "true" : "false",
            esp_ota_get_app_description()->version,
            phone_switch_connected() ? "true" : "false",
            sequence_active ? "true" : "false", steam_status(),
            steam_rumble_enabled() ? "true" : "false",
            steam_jingle_autoplay() ? "true" : "false", steam_jingle_custom() ? "true" : "false",
+           (unsigned)tuning[0], (int)tuning[1] - 24, (int)tuning[2] - 24, (unsigned)tuning[3],
            steam.step, steam.issue, steam.advertisements, steam.rssi, mapping, pressed, chords[0], chords[1], chords[2], chords[3],
            actions[0], actions[1], actions[2], actions[3], macro_slots,
            (unsigned)active_modes[0], (unsigned)active_modes[1], steam_left_swapped() ? "true" : "false", steam_profile(),

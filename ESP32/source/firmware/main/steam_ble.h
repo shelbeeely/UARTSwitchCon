@@ -76,6 +76,11 @@ bool steam_jingle_autoplay(void);
 bool steam_jingle_custom(void);
 esp_err_t steam_jingle_set_autoplay(bool enabled);
 esp_err_t steam_jingle_save(const uint8_t *notes, size_t size);
+#define STEAM_CHIME_TUNING_SIZE 4
+// Wire order: tempo percentage, left and right gain biased by 24 dB, gap in ms.
+void steam_jingle_get_tuning(uint8_t tuning[STEAM_CHIME_TUNING_SIZE]);
+esp_err_t steam_jingle_set_tuning(const uint8_t *tuning);
+esp_err_t steam_jingle_preview(const uint8_t *tuning);
 esp_err_t steam_jingle_play(void);
 esp_err_t steam_pair(const uint8_t *address);
 const char *steam_status(void);

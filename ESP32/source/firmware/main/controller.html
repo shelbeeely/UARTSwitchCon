@@ -567,9 +567,18 @@ If the console asks, press and hold L + R below.</p>
 <h3>Connection chime</h3>
 <p id="chime-score">Dragonborn – Optimized Connection Chime</p>
 <label><input id="chime-auto" type="checkbox" checked> Play when the Steam Controller connects</label>
+<fieldset id="chime-tuning">
+  <legend>Playback tuning</legend>
+  <label>Tempo (%) <input type="number" min="70" max="130" step="1" value="100"></label>
+  <label>Left pad gain (dB) <input type="number" min="-24" max="0" step="1" value="0"></label>
+  <label>Right pad gain (dB) <input type="number" min="-24" max="0" step="1" value="0"></label>
+  <label>Note gap (ms) <input type="number" min="0" max="80" step="1" value="20"></label>
+</fieldset>
 <label>Import MusicXML <input id="chime-file" type="file" accept=".musicxml,.xml"></label>
 <div class="actions">
-  <button id="chime-preview" type="button" disabled>Play chime</button>
+  <button id="chime-preview" type="button" disabled>Preview chime</button>
+  <button id="chime-save-tuning" type="button" disabled>Save tuning</button>
+  <button id="chime-reset-tuning" type="button">Reset tuning</button>
   <button id="chime-default" type="button" disabled>Restore default</button>
 </div>
 <p id="chime-status" role="status"></p>
@@ -2209,6 +2218,30 @@ const chimeAuto = document.querySelector('#chime-auto');
 const chimePreview = document.querySelector('#chime-preview');
 const chimeFile = document.querySelector('#chime-file');
 const chimeDefault = document.querySelector('#chime-default');
+const chimeTuning = [...document.querySelectorAll('#chime-tuning input')];
+const chimeSaveTuning = document.querySelector('#chime-save-tuning');
+let chimeTuningDirty = false;
+let chimeSaving = false;
+
+function setChimeTuning(values) {
+  chimeTuning.forEach((input, index) => { input.value = values[index]; });
+}
+
+function editChimeTuning() {
+  chimeTuningDirty = true;
+  chimeSaveTuning.disabled = chimeSaving;
+}
+
+function chimeTuningBody(command) {
+  const invalid = chimeTuning.find(input => !Number.isInteger(input.valueAsNumber) || !input.validity.valid);
+  if (invalid) {
+    chimeStatus.textContent = 'Enter a whole number within the allowed range for each tuning setting.';
+    invalid.focus();
+    return null;
+  }
+  const [tempo, left, right, gap] = chimeTuning.map(input => input.valueAsNumber);
+  return new Uint8Array([command, tempo, left + 24, right + 24, gap]);
+}
 
 function musicXmlNotes(xml) {
   const score = new DOMParser().parseFromString(xml, 'application/xml');
@@ -2296,7 +2329,34 @@ async function chimeCommand(body, message) {
     await updateSettings();
   }
 }
-chimePreview.addEventListener('click', () => chimeCommand(new Uint8Array([5]), 'Playing chime.'));
+chimeTuning.forEach(input => input.addEventListener('input', editChimeTuning));
+document.querySelector('#chime-reset-tuning').addEventListener('click', () => {
+  setChimeTuning([100, 0, 0, 20]);
+  editChimeTuning();
+  chimeStatus.textContent = 'Default tuning loaded. Save tuning to use it on connection.';
+});
+chimePreview.addEventListener('click', () => {
+  const body = chimeTuningBody(26);
+  if (body) void chimeCommand(body, 'Chime preview requested.');
+});
+chimeSaveTuning.addEventListener('click', async () => {
+  const body = chimeTuningBody(27);
+  if (!body || chimeSaving) return;
+  chimeSaving = true;
+  chimeSaveTuning.disabled = true;
+  chimeTuningDirty = false;
+  try {
+    await manage('/steam', body);
+    chimeStatus.textContent = 'Tuning saved for future connections.';
+  } catch (error) {
+    chimeTuningDirty = true;
+    chimeStatus.textContent = error.message;
+  } finally {
+    chimeSaving = false;
+    chimeSaveTuning.disabled = !chimeTuningDirty;
+    await updateSettings();
+  }
+});
 chimeDefault.addEventListener('click', () => chimeCommand(new Uint8Array([6]), 'Default chime restored.'));
 chimeAuto.addEventListener('change', () => chimeCommand(
   new Uint8Array([chimeAuto.checked ? 7 : 8]), 'Connection chime setting saved.'));
@@ -2345,6 +2405,9 @@ async function updateSettings() {
     steamRumble.checked = Boolean(data.steam_rumble);
     chimeAuto.checked = Boolean(data.steam_chime_auto);
     chimePreview.disabled = data.steam !== 'ready';
+    if (!chimeTuningDirty && !chimeSaving && Array.isArray(data.steam_chime_tuning)) {
+      setChimeTuning(data.steam_chime_tuning);
+    }
     chimeDefault.disabled = !data.steam_chime_custom;
     document.querySelector('#chime-score').textContent = data.steam_chime_custom ?
       'Custom chime' : 'Dragonborn – Optimized Connection Chime';
