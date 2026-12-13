@@ -1,5 +1,6 @@
 #include "steam_ble.h"
 
+#include <stdlib.h>
 #include <string.h>
 #include "esp_gap_ble_api.h"
 #include "esp_gattc_api.h"
@@ -19,11 +20,24 @@ static volatile uint8_t rumble_gain = 70;
 static volatile TickType_t last_input_at;
 static volatile bool input_seen;
 static uint8_t pad_modes[3]; // left mode, right mode, touch/click feedback strength
+static uint8_t active_pad_modes[2];
+static bool trackball_held, left_swapped;
+static unsigned hold_generation;
+static unsigned emitted_right_mode, emitted_hold_generation;
 static int16_t previous_rx, previous_ry;
+static TickType_t last_right_move;
+enum { TRACKBALL_MAX_COAST_MS = 650 };
+typedef struct {
+  uint8_t input[7];
+  uint8_t right_mode, absolute_x, absolute_y;
+  unsigned hold_generation;
+  bool coasting;
+  TickType_t released_at;
+} steam_frame_t;
 static int velocity_x, velocity_y;
 static unsigned previous_touch;
 static uint32_t previous_pad_buttons;
-static TickType_t next_pad_feedback;
+static TickType_t last_pad_feedback[2];
 static esp_err_t pulse_pad(unsigned pad, unsigned hz, unsigned duration);
 
 static const char *volatile setup_step = "idle";
@@ -106,7 +120,33 @@ static volatile bool jingle_autoplay = true;
 static volatile bool jingle_custom;
 static esp_gatt_if_t client = ESP_GATT_IF_NONE;
 static uint16_t connection, service_start, service_end, input_handle, feature_handle;
-static uint16_t input_cccd;
+static uint16_t input_cccd, battery_handle;
+static volatile unsigned motion_mode;
+static portMUX_TYPE telemetry_lock = portMUX_INITIALIZER_UNLOCKED;
+static steam_telemetry_t telemetry = {.battery_percent = -1, .battery_mv = -1};
+static TickType_t battery_percent_at, battery_mv_at;
+#define BATTERY_FRESH_MS 120000
+
+steam_telemetry_t steam_telemetry(void) {
+  const TickType_t now = xTaskGetTickCount();
+  portENTER_CRITICAL(&telemetry_lock);
+  steam_telemetry_t sample = telemetry;
+  if (now - battery_percent_at > pdMS_TO_TICKS(BATTERY_FRESH_MS)) sample.battery_percent = -1;
+  if (now - battery_mv_at > pdMS_TO_TICKS(BATTERY_FRESH_MS)) sample.battery_mv = -1;
+  portEXIT_CRITICAL(&telemetry_lock);
+  sample.motion_mode = motion_mode;
+  return sample;
+}
+
+int steam_battery_percent(void) {
+  const TickType_t now = xTaskGetTickCount();
+  portENTER_CRITICAL(&telemetry_lock);
+  const int percent = now - battery_percent_at <= pdMS_TO_TICKS(BATTERY_FRESH_MS) ?
+      telemetry.battery_percent : -1;
+  portEXIT_CRITICAL(&telemetry_lock);
+  return percent;
+}
+
 static bool setup_auth_retry;
 static esp_gatt_auth_req_t steam_auth = ESP_GATT_AUTH_REQ_NONE;
 static esp_bd_addr_t peer, remembered_peer;
@@ -130,7 +170,9 @@ static scan_link_t scan_links[STEAM_SCAN_LIMIT];
 static esp_ble_addr_type_t opening_type;
 static bool open_after_scan;
 static esp_err_t start_scan(bool reconnect, const uint8_t *address, bool browse);
-static QueueHandle_t frames;
+static QueueHandle_t frames, radial_clicks;
+static int previous_radial_slot = -1;
+static bool steering_centered;
 static uint8_t segments[8 * 18], next_segment;
 static volatile uint32_t buttons;
 static int16_t lx, ly, px, py, rx, ry;
@@ -221,15 +263,17 @@ static void load_map(unsigned profile) {
     const char mode_key[] = {'p', '0' + profile, 0};
     size = 3;
     if (nvs_get_blob(handle, mode_key, saved, &size) == ESP_OK && size == 3 &&
-        saved[0] <= 2 && saved[1] <= 2 && saved[2] <= 100) memcpy(modes, saved, 3);
+        saved[0] <= STEAM_LEFT_PAD_MODE_MAX && saved[1] <= STEAM_RIGHT_PAD_MODE_MAX && saved[2] <= 100) memcpy(modes, saved, 3);
     nvs_close(handle);
   }
   portENTER_CRITICAL(&map_lock);
   memcpy(button_map, map, sizeof(button_map));
   memcpy(trackpad_settings, settings, 3);
   memcpy(pad_modes, modes, 3);
+  memcpy(active_pad_modes, modes, sizeof(active_pad_modes));
   trackpad_position = 0x8080;
   portEXIT_CRITICAL(&map_lock);
+  if (radial_clicks) xQueueReset(radial_clicks);
 }
 
 void steam_pad_modes(uint8_t modes[3]) {
@@ -238,8 +282,63 @@ void steam_pad_modes(uint8_t modes[3]) {
   portEXIT_CRITICAL(&map_lock);
 }
 
+static unsigned effective_pad_modes(uint8_t modes[3]) {
+  portENTER_CRITICAL(&map_lock);
+  memcpy(modes, active_pad_modes, sizeof(active_pad_modes));
+  if (trackball_held) modes[1] = 1;
+  modes[2] = pad_modes[2];
+  const unsigned generation = hold_generation;
+  portEXIT_CRITICAL(&map_lock);
+  return generation;
+}
+
+void steam_active_pad_modes(uint8_t modes[3]) {
+  effective_pad_modes(modes);
+}
+
+void steam_hold_trackball(bool held) {
+  portENTER_CRITICAL(&map_lock);
+  if (trackball_held != held) {
+    trackball_held = held;
+    ++hold_generation;
+  }
+  portEXIT_CRITICAL(&map_lock);
+}
+
+bool steam_left_swapped(void) {
+  portENTER_CRITICAL(&map_lock);
+  const bool swapped = left_swapped;
+  portEXIT_CRITICAL(&map_lock);
+  return swapped;
+}
+
+void steam_set_left_swap(bool swapped) {
+  portENTER_CRITICAL(&map_lock);
+  left_swapped = swapped;
+  portEXIT_CRITICAL(&map_lock);
+}
+
+void steam_apply_pad_action(unsigned action) {
+  portENTER_CRITICAL(&map_lock);
+  switch (action) {
+    case STEAM_PAD_SWAP_LEFT:
+      left_swapped = !left_swapped;
+      break;
+    case STEAM_PAD_TOGGLE_TRACKBALL:
+      active_pad_modes[1] = active_pad_modes[1] == 1 ? 0 : 1;
+      break;
+    case STEAM_PAD_CYCLE_LEFT:
+      active_pad_modes[0] = (active_pad_modes[0] + 1) % (STEAM_LEFT_PAD_MODE_MAX + 1);
+      break;
+    case STEAM_PAD_CYCLE_RIGHT:
+      active_pad_modes[1] = (active_pad_modes[1] + 1) % (STEAM_RIGHT_PAD_MODE_MAX + 1);
+      break;
+  }
+  portEXIT_CRITICAL(&map_lock);
+}
+
 esp_err_t steam_set_pad_modes(const uint8_t modes[3]) {
-  if (modes[0] > 2 || modes[1] > 2 || modes[2] > 100) return ESP_ERR_INVALID_ARG;
+  if (modes[0] > STEAM_LEFT_PAD_MODE_MAX || modes[1] > STEAM_RIGHT_PAD_MODE_MAX || modes[2] > 100) return ESP_ERR_INVALID_ARG;
   nvs_handle handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
@@ -250,6 +349,7 @@ esp_err_t steam_set_pad_modes(const uint8_t modes[3]) {
   if (result == ESP_OK) {
     portENTER_CRITICAL(&map_lock);
     memcpy(pad_modes, modes, 3);
+    memcpy(active_pad_modes, modes, sizeof(active_pad_modes));
     portEXIT_CRITICAL(&map_lock);
   }
   return result;
@@ -317,28 +417,77 @@ static uint8_t trackpad_axis(int16_t value, unsigned gain, unsigned dead_zone, b
   return output < 0 ? 0 : output > 255 ? 255 : output;
 }
 
+// Cardinal sectors share the four profile macro slots in clockwise order.
+static int radial_slot(int16_t x, int16_t y) {
+  const int ax = abs((int)x), ay = abs((int)y);
+  if (ax < 8500 && ay < 8500) return -1;
+  if (ay >= ax) return y > 0 ? 0 : 2;
+  return x > 0 ? 1 : 3;
+}
+
+bool steam_read_radial_slot(uint8_t *slot) {
+  if (!radial_clicks || xQueueReceive(radial_clicks, slot, 0) != pdTRUE) return false;
+  uint8_t modes[3];
+  steam_active_pad_modes(modes);
+  return state == READY && modes[0] == STEAM_LEFT_PAD_RADIAL;
+}
+
+static int16_t precision_axis(int16_t value, unsigned dead_zone) {
+  // Keep the configured dead zone and full range while softening the response.
+  const int threshold = 32767 * dead_zone / 100;
+  int magnitude = abs((int)value);
+  if (magnitude <= threshold) return value;
+  if (magnitude > 32767) magnitude = 32767;
+  const int range = 32767 - threshold;
+  const int linear = magnitude - threshold;
+  const int squared = linear * linear / range;
+  const int cubic = squared * linear / range;
+  const int curved = threshold + (linear + 3 * cubic) / 4;
+  return value < 0 ? -curved : curved;
+}
+
 static void emit_frame(bool right_moved) {
+  static TickType_t released_at;
+  const TickType_t now = xTaskGetTickCount();
   uint8_t map[STEAM_MAP_SIZE];
   const uint32_t pressed = steam_map_status(map);
+  steam_frame_t report = {0};
+  uint8_t modes[3];
+  report.hold_generation = effective_pad_modes(modes);
+  const bool swap_left = steam_left_swapped();
+  uint32_t controls = pressed;
+  if (swap_left) {
+    const uint32_t clicks = controls & ((1U << 17) | (1U << 19));
+    controls ^= clicks;
+    controls |= ((clicks & (1U << 17)) << 2) | ((clicks & (1U << 19)) >> 2);
+  }
+  if (modes[0] == STEAM_LEFT_PAD_RADIAL) controls &= ~(1U << 17);
   uint32_t mapped = 0;
   for (unsigned i = 0; i < STEAM_MAP_SIZE; ++i) {
-    if (pressed & (1U << i)) mapped |= 1U << map[i];
+    if (controls & (1U << i)) mapped |= 1U << map[i];
   }
-  uint8_t frame[7];
-  memcpy(frame, neutral, sizeof(frame));
+  uint8_t *frame = report.input;
+  memcpy(frame, neutral, sizeof(report.input));
   frame[1] = mapped >> 1;
   frame[0] = (mapped >> 9) & 0x3f;
   int x = !!(mapped & (1U << 17)) - !!(mapped & (1U << 18));
   int y = !!(mapped & (1U << 16)) - !!(mapped & (1U << 15));
-  uint8_t modes[3];
-  steam_pad_modes(modes);
+  report.right_mode = modes[1];
   const uint32_t raw = buttons;
-  const bool left_touch = raw & 0x80000;
+  const bool physical_left_touch = raw & 0x80000;
+  const int16_t left_pad_x = swap_left ? lx : px;
+  const int16_t left_pad_y = swap_left ? ly : py;
+  const int16_t left_stick_x = swap_left ? (physical_left_touch ? px : 0) : lx;
+  const int16_t left_stick_y = swap_left ? (physical_left_touch ? py : 0) : ly;
+  const bool left_touch = swap_left ?
+      abs((int)lx) > 8500 || abs((int)ly) > 8500 || (pressed & (1U << 19)) :
+      physical_left_touch;
   const bool right_touch = raw & 0x100000;
+  const bool pad_uses_stick = modes[0] == 2 || modes[0] == STEAM_LEFT_PAD_STEERING;
   if (!(mapped & (15U << 15))) {
-    if ((modes[0] == 0 && (mapped & (1U << 19))) || (modes[0] == 1 && left_touch)) {
-      x = (px > 9000) - (px < -9000);
-      y = (py < -9000) - (py > 9000);
+    if ((modes[0] == 0 && (mapped & (1U << 19))) || (left_touch && (modes[0] == 1 || (swap_left && pad_uses_stick)))) {
+      x = (left_pad_x > 9000) - (left_pad_x < -9000);
+      y = (left_pad_y < -9000) - (left_pad_y > 9000);
     } else if (modes[1] == 2 && right_touch) {
       x = (rx > 9000) - (rx < -9000);
       y = (ry < -9000) - (ry > 9000);
@@ -346,81 +495,158 @@ static void emit_frame(bool right_moved) {
   }
   static const uint8_t hats[3][3] = {{7,0,1},{6,8,2},{5,4,3}};
   frame[2] = hats[y + 1][x + 1];
-  frame[3] = axis(modes[0] == 2 && left_touch ? px : lx, false);
-  frame[4] = axis(modes[0] == 2 && left_touch ? py : ly, true);
+  const bool steering = modes[0] == STEAM_LEFT_PAD_STEERING && left_touch;
+  const bool pad_as_stick = left_touch && pad_uses_stick;
+  // When swapped, the real stick in a stick-like pad mode must not override the pad.
+  frame[3] = axis(!swap_left && pad_as_stick ? left_pad_x : left_stick_x, false);
+  frame[4] = axis(!swap_left && steering ? 0 : !swap_left && pad_as_stick ? left_pad_y : left_stick_y, true);
 
-  const unsigned touch = (left_touch ? 1 : 0) | (right_touch ? 2 : 0);
+  const unsigned touch = (physical_left_touch ? 1 : 0) | (right_touch ? 2 : 0);
   const bool previous_right = previous_touch & 2;
-  if (modes[1] == 1) {
-    velocity_x = velocity_x * 3 / 4;
-    velocity_y = velocity_y * 3 / 4;
-    if (right_touch && !previous_right) velocity_x = velocity_y = 0;
-    if (right_touch && previous_right && right_moved) {
-      velocity_x += ((int)rx - previous_rx) / 2;
-      velocity_y += ((int)ry - previous_ry) / 2;
-    }
-  } else {
+  const bool edge_spin = modes[1] == STEAM_RIGHT_PAD_EDGE_SPIN;
+  const bool trackball = modes[1] == 1;
+  if (modes[1] != emitted_right_mode || report.hold_generation != emitted_hold_generation ||
+      (right_touch && !previous_right)) {
     velocity_x = velocity_y = 0;
+    last_right_move = now;
+  } else if ((trackball || edge_spin) && right_touch && right_moved) {
+    const unsigned elapsed = (now - last_right_move) * portTICK_PERIOD_MS;
+    const unsigned ms = elapsed < 5 ? 5 : elapsed > 50 ? 50 : elapsed;
+    // Weight the latest movement most heavily so a quick flick can accelerate or reverse.
+    velocity_x = (velocity_x + ((int)rx - previous_rx) * 21 / (int)ms) / 4;
+    velocity_y = (velocity_y + ((int)ry - previous_ry) * 21 / (int)ms) / 4;
+    last_right_move = now;
+  } else if (!right_touch && previous_right) {
+    released_at = now;
+    if (now - last_right_move > pdMS_TO_TICKS(75)) velocity_x = velocity_y = 0;
   }
+  emitted_right_mode = modes[1];
+  emitted_hold_generation = report.hold_generation;
   previous_rx = rx;
   previous_ry = ry;
-  if ((modes[1] == 0 && right_touch) || modes[1] == 1) {
-    uint8_t settings[3];
-    unsigned unused;
-    steam_trackpad_status(settings, &unused);
-    const int vx = velocity_x > 32767 ? 32767 : velocity_x < -32767 ? -32767 : velocity_x;
-    const int vy = velocity_y > 32767 ? 32767 : velocity_y < -32767 ? -32767 : velocity_y;
-    frame[5] = trackpad_axis(modes[1] == 1 ? vx : rx, settings[0], settings[1], false);
-    frame[6] = trackpad_axis(modes[1] == 1 ? vy : ry, settings[0], settings[1], !settings[2]);
+  uint8_t settings[3];
+  unsigned unused;
+  steam_trackpad_status(settings, &unused);
+  report.absolute_x = right_touch ? trackpad_axis(rx, settings[0], settings[1], false) : 128;
+  report.absolute_y = right_touch ? trackpad_axis(ry, settings[0], settings[1], !settings[2]) : 128;
+  if (trackball || (edge_spin && right_touch)) {
+    const bool stale = right_touch && now - last_right_move > pdMS_TO_TICKS(50);
+    const int vx = stale ? 0 : velocity_x > 32767 ? 32767 : velocity_x < -32767 ? -32767 : velocity_x;
+    const int vy = stale ? 0 : velocity_y > 32767 ? 32767 : velocity_y < -32767 ? -32767 : velocity_y;
+    const uint32_t radius_sq = (uint32_t)((int)rx * rx) + (uint32_t)((int)ry * ry);
+    const bool on_rim = edge_spin && radius_sq >= 25500U * 25500U;
+    frame[5] = trackpad_axis(on_rim ? rx : vx, settings[0], settings[1], false);
+    frame[6] = trackpad_axis(on_rim ? ry : vy, settings[0], settings[1], !settings[2]);
+    report.coasting = trackball && !right_touch;
+    report.released_at = released_at;
+  } else if (modes[1] == 0 || modes[1] == 3) {
+    frame[5] = report.absolute_x;
+    if (modes[1] == 0) frame[6] = report.absolute_y;
+  } else if (modes[1] == STEAM_RIGHT_PAD_PRECISION && right_touch) {
+    frame[5] = trackpad_axis(precision_axis(rx, settings[1]), settings[0], settings[1], false);
+    frame[6] = trackpad_axis(precision_axis(ry, settings[1]), settings[0], settings[1], !settings[2]);
   }
   const unsigned touched = touch & ~previous_touch;
   const uint32_t clicked = (raw & ~previous_pad_buttons) >> 17;
-  const TickType_t now = xTaskGetTickCount();
-  if (modes[2] && !jingle_playing && (TickType_t)(now - next_pad_feedback) >= pdMS_TO_TICKS(45)) {
-    for (unsigned pad = 0; pad < 2; ++pad) {
-      if (clicked & (1U << pad)) pulse_pad(pad, 270, 8 + modes[2] / 4);
-      else if (touched & (1U << pad)) pulse_pad(pad, 410, 4 + modes[2] / 8);
-    }
-    if ((touched | clicked) & 3) next_pad_feedback = now;
+  const int selection = modes[0] == STEAM_LEFT_PAD_RADIAL && left_touch ? radial_slot(left_pad_x, left_pad_y) : -1;
+  const unsigned radial_click = swap_left ? 22 : 17;
+  if (selection >= 0 && ((raw & ~previous_pad_buttons) & (1U << radial_click)) && radial_clicks) {
+    const uint8_t slot = selection;
+    xQueueOverwrite(radial_clicks, &slot);
   }
+  const bool at_steering_center = steering && !swap_left && abs((int)left_pad_x) <= 3500;
+  if (modes[2] && !jingle_playing) {
+    for (unsigned pad = 0; pad < 2; ++pad) {
+      const unsigned bit = 1U << pad;
+      if (clicked & bit) {
+        pulse_pad(pad, 270, 8 + modes[2] / 4);
+      } else if (((touched & bit) || (pad == 0 && ((selection >= 0 && selection != previous_radial_slot) ||
+                   (at_steering_center && !steering_centered)))) &&
+                 now - last_pad_feedback[pad] >= pdMS_TO_TICKS(45)) {
+        pulse_pad(pad, 410, 4 + modes[2] / 8);
+      } else {
+        continue;
+      }
+      last_pad_feedback[pad] = now;
+    }
+  }
+  previous_radial_slot = selection;
+  steering_centered = at_steering_center;
   previous_touch = touch;
   previous_pad_buttons = raw;
   trackpad_position = frame[5] | ((uint16_t)frame[6] << 8);
-  xQueueOverwrite(frames, frame);
+  xQueueOverwrite(frames, &report);
 }
 
-// The 2015 controller sends optional state chunks, retaining omitted fields.
+// Valve BLE state reports include only the chunks that changed.
 static void parse_state(const uint8_t *data, size_t length) {
   if (length < 2 || (data[0] & 15) != 4) return;
   const uint16_t flags = read16(data) & 0xfff0;
-  const uint8_t sizes[] = {3,2,3,4,4,4,6,6,16};
+  const uint8_t sizes[] = {3,2,3,4,4,4,6,6,8};
   size_t required = 2;
   for (unsigned i = 0; i < sizeof(sizes); ++i) {
     if (flags & (0x10U << i)) required += sizes[i];
   }
   if (length < required) return;
   size_t offset = 2;
+  portENTER_CRITICAL(&telemetry_lock);
+  telemetry.chunks |= flags;
   for (unsigned i = 0; i < sizeof(sizes); ++i) {
     if (!(flags & (0x10U << i))) continue;
     const uint8_t *chunk = data + offset;
-    if (i == 0) buttons = chunk[0] | ((uint32_t)chunk[1] << 8) | ((uint32_t)chunk[2] << 16);
-    if (i == 3) {
-      lx = (int16_t)read16(chunk);
-      ly = (int16_t)read16(chunk + 2);
-    }
-    if (i == 4) {
-      px = (int16_t)read16(chunk);
-      py = (int16_t)read16(chunk + 2);
-    }
-    if (i == 5) {
-      rx = (int16_t)read16(chunk);
-      ry = (int16_t)read16(chunk + 2);
+    switch (i) {
+      case 0:
+        buttons = chunk[0] | ((uint32_t)chunk[1] << 8) | ((uint32_t)chunk[2] << 16);
+        telemetry.raw_buttons = buttons;
+        break;
+      case 1:
+        memcpy(telemetry.triggers, chunk, 2);
+        break;
+      case 2:
+        telemetry.extra_buttons = chunk[0] | ((uint32_t)chunk[1] << 8) | ((uint32_t)chunk[2] << 16);
+        break;
+      case 3:
+        telemetry.stick[0] = lx = (int16_t)read16(chunk);
+        telemetry.stick[1] = ly = (int16_t)read16(chunk + 2);
+        break;
+      case 4:
+        telemetry.left_pad[0] = px = (int16_t)read16(chunk);
+        telemetry.left_pad[1] = py = (int16_t)read16(chunk + 2);
+        break;
+      case 5:
+        telemetry.right_pad[0] = rx = (int16_t)read16(chunk);
+        telemetry.right_pad[1] = ry = (int16_t)read16(chunk + 2);
+        break;
+      case 6:
+      case 7:
+      case 8: {
+        int16_t *values = i == 6 ? telemetry.accel : i == 7 ? telemetry.gyro : telemetry.orientation;
+        for (unsigned j = 0; j < sizes[i] / 2; ++j) values[j] = (int16_t)read16(chunk + 2 * j);
+        break;
+      }
     }
     offset += sizes[i];
   }
+  portEXIT_CRITICAL(&telemetry_lock);
   last_input_at = xTaskGetTickCount();
   input_seen = true;
   emit_frame((flags & 0x200) != 0);
+}
+
+static void parse_valve_report(const uint8_t *data, size_t length) {
+  if (length >= 1 && (data[0] & 15) == 5) {
+    // The observed 2015 BLE status layout contains millivolts, not a verified percentage.
+    if (length < 13 || data[1] != 0x55 || data[2] != 0x02) return;
+    const unsigned mv = read16(data + 11);
+    if (mv < 1000 || mv > 4000) return;
+    const TickType_t now = xTaskGetTickCount();
+    portENTER_CRITICAL(&telemetry_lock);
+    telemetry.battery_mv = mv;
+    battery_mv_at = now;
+    portEXIT_CRITICAL(&telemetry_lock);
+    return;
+  }
+  parse_state(data, length);
 }
 
 static void notification(const uint8_t *data, size_t length) {
@@ -438,7 +664,7 @@ static void notification(const uint8_t *data, size_t length) {
   memcpy(segments + index * 18, data + 1, length - 1);
   next_segment++;
   if (data[0] & 0x40) {
-    parse_state(segments, index * 18 + length - 1);
+    parse_valve_report(segments, index * 18 + length - 1);
     next_segment = 0;
   }
 }
@@ -451,6 +677,55 @@ static esp_err_t feature(uint8_t *packet, size_t length) {
   if (length >= 3 && packet[0] == 0x8f && packet[2] < 2) report[3] ^= 1;
   return esp_ble_gattc_write_char(client, connection, feature_handle,
       sizeof(report), report, ESP_GATT_WRITE_TYPE_RSP, steam_auth);
+}
+
+static esp_err_t valve_setting(uint8_t id, uint8_t value) {
+  if (state != READY) return ESP_ERR_INVALID_STATE;
+  uint8_t packet[] = {0x87, 3, id, value, 0};
+  return feature(packet, sizeof(packet));
+}
+
+esp_err_t steam_set_logo_brightness(unsigned percent) {
+  if (percent > 100) return ESP_ERR_INVALID_ARG;
+  return valve_setting(45, percent); // LED_USER_BRIGHTNESS
+}
+
+esp_err_t steam_set_motion_mode(unsigned mode) {
+  if (mode > 2) return ESP_ERR_INVALID_ARG;
+  if (state != READY) return ESP_ERR_INVALID_STATE;
+  // Valve SET_SETTINGS, IMU_MODE: off, raw accelerometer/gyro, or quaternion.
+  const uint8_t value = mode == 1 ? 0x18 : mode == 2 ? 0x04 : 0;
+  const unsigned previous = motion_mode;
+  if (mode != previous) {
+    portENTER_CRITICAL(&telemetry_lock);
+    telemetry.chunks &= ~0x1c00;
+    portEXIT_CRITICAL(&telemetry_lock);
+  }
+  const esp_err_t result = valve_setting(48, value);
+  if (result == ESP_OK) motion_mode = mode;
+  return result;
+}
+
+static void read_battery_level(void) {
+  if (state == READY && battery_handle) {
+    esp_ble_gattc_read_char(client, connection, battery_handle, steam_auth);
+  }
+}
+
+static void discover_battery(void) {
+  esp_bt_uuid_t uuid = {.len = ESP_UUID_LEN_16, .uuid.uuid16 = 0x180f};
+  esp_gattc_service_elem_t service;
+  esp_gattc_char_elem_t level;
+  uint16_t count = 1;
+  if (esp_ble_gattc_get_service(client, connection, &uuid, &service, &count, 0) != ESP_GATT_OK ||
+      !count) return;
+  uuid.uuid.uuid16 = 0x2a19;
+  count = 1;
+  if (esp_ble_gattc_get_char_by_uuid(client, connection, service.start_handle, service.end_handle,
+                                    uuid, &level, &count) != ESP_GATT_OK || !count ||
+      !(level.properties & ESP_GATT_CHAR_PROP_BIT_READ)) return;
+  battery_handle = level.char_handle;
+  read_battery_level();
 }
 
 static bool valid_jingle(const uint8_t *notes, size_t size) {
@@ -699,6 +974,11 @@ void steam_switch_rumble(const uint8_t *data, size_t size) {
 
 static void reset_link(steam_state_t next) {
   state = next;
+  steam_hold_trackball(false);
+  battery_handle = 0;
+  portENTER_CRITICAL(&telemetry_lock);
+  telemetry = (steam_telemetry_t){.battery_percent = -1, .battery_mv = -1};
+  portEXIT_CRITICAL(&telemetry_lock);
   open_after_scan = false;
   ++link_generation;
   input_handle = feature_handle = service_start = service_end = input_cccd = 0;
@@ -707,12 +987,16 @@ static void reset_link(steam_state_t next) {
   buttons = 0;
   input_seen = false;
   previous_touch = 0;
+  previous_radial_slot = -1;
+  steering_centered = false;
+  if (radial_clicks) xQueueReset(radial_clicks);
   previous_pad_buttons = 0;
   velocity_x = velocity_y = 0;
   lx = ly = px = py = rx = ry = 0;
   next_segment = 0;
   trackpad_position = 0x8080;
-  xQueueOverwrite(frames, neutral);
+  const steam_frame_t report = {.input = {0,0,8,128,128,128,128}, .absolute_x = 128, .absolute_y = 128};
+  xQueueOverwrite(frames, &report);
 }
 
 static void steam_error(const char *issue) {
@@ -788,6 +1072,7 @@ bool steam_saved_address(uint8_t address[6]) {
 static void reconnect_task(void *unused) {
   (void)unused;
   esp_bd_addr_t paired;
+  TickType_t last_battery_read = xTaskGetTickCount();
   for (;;) {
     if (xQueueReceive(paired_peers, paired, pdMS_TO_TICKS(2500)) == pdTRUE) {
       xSemaphoreTake(peer_lock, portMAX_DELAY);
@@ -795,6 +1080,12 @@ static void reconnect_task(void *unused) {
       if (peer_remembered && !memcmp(paired, remembered_peer, sizeof(paired)) &&
           (!load_peer(persisted) || memcmp(paired, persisted, sizeof(paired)))) save_peer(paired);
       xSemaphoreGive(peer_lock);
+    } else if (state == READY) {
+      const TickType_t now = xTaskGetTickCount();
+      if (now - last_battery_read >= pdMS_TO_TICKS(30000)) {
+        last_battery_read = now;
+        read_battery_level();
+      }
     } else if (!reconnect_paused) {
       start_scan(true, NULL, false);
     }
@@ -983,7 +1274,24 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
       last_issue = failed_step = "";
       gatt_error = disconnect_reason = -1;
       state = READY;
+      // BLE units are 1.25 ms for interval and 10 ms for supervision timeout.
+      esp_ble_conn_update_params_t timing = {.min_int = 6, .max_int = 12, .latency = 0, .timeout = 400};
+      memcpy(timing.bda, peer, sizeof(timing.bda));
+      esp_ble_gap_update_conn_params(&timing);
+      if (motion_mode) steam_set_motion_mode(motion_mode);
+      discover_battery();
       if (jingle_autoplay) steam_jingle_play();
+      break;
+    case ESP_GATTC_READ_CHAR_EVT:
+      if (state == READY && battery_handle && param->read.conn_id == connection &&
+          param->read.handle == battery_handle && param->read.status == ESP_GATT_OK &&
+          param->read.value_len == 1 && param->read.value[0] <= 100) {
+        const TickType_t now = xTaskGetTickCount();
+        portENTER_CRITICAL(&telemetry_lock);
+        telemetry.battery_percent = param->read.value[0];
+        battery_percent_at = now;
+        portEXIT_CRITICAL(&telemetry_lock);
+      }
       break;
     case ESP_GATTC_NOTIFY_EVT:
       if (state == READY && param->notify.handle == input_handle) {
@@ -1081,7 +1389,7 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
         const bool extend = extend_manual_scan;
         extend_manual_scan = false;
         if (!extend) {
-          if (!reconnect_scan && !browse_scan) last_issue = advertisements ? "no_match" : "no_advertisements";
+          if (!browse_scan) last_issue = advertisements ? "no_match" : "no_advertisements";
           state = reconnect_scan || browse_scan ? IDLE : NOT_FOUND;
         }
         portEXIT_CRITICAL(&scan_lock);
@@ -1111,9 +1419,13 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
       }
       const bool saved_match = reconnect_scan &&
           !memcmp(remembered_peer, param->scan_rst.bda, sizeof(remembered_peer));
-      const bool match = manual_target ?
-          !memcmp(manual_peer, param->scan_rst.bda, sizeof(manual_peer)) : steam_name || saved_match;
+      const esp_ble_evt_type_t adv_type = param->scan_rst.ble_evt_type;
+      const bool connectable = adv_type == ESP_BLE_EVT_CONN_ADV ||
+          adv_type == ESP_BLE_EVT_CONN_DIR_ADV || adv_type == ESP_BLE_EVT_SCAN_RSP;
+      const bool match = connectable && (reconnect_scan ? saved_match : manual_target ?
+          !memcmp(manual_peer, param->scan_rst.bda, sizeof(manual_peer)) : steam_name);
       if (match) {
+        last_issue = "";
         match_rssi = param->scan_rst.rssi;
         memcpy(peer, param->scan_rst.bda, sizeof(peer));
         opening_type = param->scan_rst.ble_addr_type;
@@ -1126,7 +1438,7 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
     }
     case ESP_GAP_BLE_SEC_REQ_EVT:
       esp_ble_gap_security_rsp(param->ble_security.ble_req.bd_addr,
-          (state == CONFIGURING || state == READY) &&
+          (state == CONNECTING || state == CONFIGURING || state == READY) &&
           !memcmp(peer, param->ble_security.ble_req.bd_addr, sizeof(peer)));
       break;
     default:
@@ -1146,8 +1458,9 @@ void steam_init(void) {
     nvs_close(handle);
   }
   load_map(active_profile);
-  frames = xQueueCreate(1, sizeof(neutral));
-  if (!frames || esp_ble_gap_register_callback(gap_event) != ESP_OK ||
+  frames = xQueueCreate(1, sizeof(steam_frame_t));
+  radial_clicks = xQueueCreate(1, sizeof(uint8_t));
+  if (!frames || !radial_clicks || esp_ble_gap_register_callback(gap_event) != ESP_OK ||
       esp_ble_gattc_register_callback(gatt_event) != ESP_OK) {
     steam_error("initialization");
     return;
@@ -1229,8 +1542,9 @@ static esp_err_t start_scan(bool reconnect, const uint8_t *address, bool browse)
   esp_ble_scan_params_t scan = {
     .scan_type = BLE_SCAN_TYPE_ACTIVE,
     .own_addr_type = BLE_ADDR_TYPE_PUBLIC,
-    .scan_filter_policy = BLE_SCAN_FILTER_ALLOW_ALL,
-    .scan_interval = reconnect ? 0x100 : 0x70,
+    // The saved controller can advertise directly to a private PiShock address.
+    .scan_filter_policy = reconnect ? BLE_SCAN_FILTER_ALLOW_UND_RPA_DIR : BLE_SCAN_FILTER_ALLOW_ALL,
+    .scan_interval = 0x70,
     .scan_window = 0x32,
     .scan_duplicate = BLE_SCAN_DUPLICATE_DISABLE,
   };
@@ -1322,11 +1636,31 @@ bool steam_read(uint8_t input[7]) {
   was_ready = ready;
   memcpy(input, neutral, sizeof(neutral));
   if (ready) {
-    xQueuePeek(frames, input, 0);
-    if (steam_input_age() > 100) {
-      uint8_t modes[3];
-      steam_pad_modes(modes);
-      if (modes[1] == 1) input[5] = input[6] = 128;
+    steam_frame_t report;
+    if (xQueuePeek(frames, &report, 0) != pdTRUE) return true;
+    memcpy(input, report.input, sizeof(report.input));
+    uint8_t modes[3];
+    const unsigned generation = effective_pad_modes(modes);
+    if (report.right_mode != modes[1] || report.hold_generation != generation) {
+      const bool direct = steam_input_age() >= 0 && steam_input_age() <= 100;
+      input[5] = direct && (modes[1] == 0 || modes[1] == 3) ? report.absolute_x : 128;
+      input[6] = direct && modes[1] == 0 ? report.absolute_y : 128;
+    } else if (report.coasting) {
+      const TickType_t elapsed = xTaskGetTickCount() - report.released_at;
+      const unsigned x_speed = abs((int)input[5] - 128);
+      const unsigned y_speed = abs((int)input[6] - 128);
+      const unsigned peak = x_speed > y_speed ? x_speed : y_speed;
+      const unsigned duration = pdMS_TO_TICKS(TRACKBALL_MAX_COAST_MS * peak / 128);
+      if (elapsed >= duration) {
+        input[5] = input[6] = 128;
+      } else {
+        const int remaining = duration - elapsed;
+        for (unsigned i = 5; i <= 6; ++i) {
+          input[i] = 128 + ((int)input[i] - 128) * remaining / (int)duration;
+        }
+      }
+    } else if ((modes[1] == 1 || modes[1] == STEAM_RIGHT_PAD_EDGE_SPIN) && steam_input_age() > 100) {
+      input[5] = input[6] = 128;
     }
   }
   return true;

@@ -669,6 +669,12 @@ void send_buttons() {
   xSemaphoreTake(xSemaphore, portMAX_DELAY);
   report30[0] = timer;
   dummy[0] = timer;
+#ifdef UARTSWITCHCON_PHONE
+  const int capacity = steam_battery_percent();
+  const unsigned level = capacity < 0 ? 8 : capacity == 0 ? 0 :
+      capacity <= 10 ? 2 : capacity <= 30 ? 4 : capacity <= 70 ? 6 : 8;
+  report30[1] = dummy[1] = (level << 4) | 0x0e;
+#endif
   // buttons
   report30[2] = but1_send;
   report30[3] = but2_send;
