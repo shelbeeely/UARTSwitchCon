@@ -1887,8 +1887,12 @@ async function updateNearbyDevices(state) {
     }
     if (state !== 'discovering') nearbyActive = false;
   } catch (error) {
-    nearbyStatus.textContent = error.message;
-    nearbyActive = false;
+    if (error.name === 'TimeoutError') {
+      nearbyStatus.textContent = 'Timed out reading the PiShock scan list. Retrying…';
+    } else {
+      nearbyStatus.textContent = error.message;
+      nearbyActive = false;
+    }
   } finally {
     nearbyFetching = false;
   }
@@ -1905,7 +1909,13 @@ nearbyButton.addEventListener('click', async () => {
     await updateNearbyDevices('discovering');
   } catch (error) {
     nearbyButton.disabled = false;
-    nearbyStatus.textContent = error.message;
+    if (error.name === 'TimeoutError') {
+      nearbyStatus.textContent = 'The PiShock did not confirm the scan request. Checking its scan status…';
+      nearbyActive = true;
+      await updateSettings();
+    } else {
+      nearbyStatus.textContent = error.message;
+    }
   }
 });
 
