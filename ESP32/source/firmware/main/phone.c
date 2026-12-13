@@ -91,8 +91,7 @@ static bool valid_pad_action(uint8_t command) {
 static bool decode_macro(steam_macro_t *macro, const uint8_t *body, size_t size) {
   if (size <= 3 || size > 3 + MACRO_BYTES || (body[2] & 0xf0)) return false;
   const uint32_t chord = body[0] | ((uint32_t)body[1] << 8) | ((uint32_t)body[2] << 16);
-  if (!chord) return false;
-  if (size == 4 && valid_pad_action(body[3])) {
+  if (size == 4 && chord && valid_pad_action(body[3])) {
     *macro = (steam_macro_t){.chord = chord, .pad_action = body[3]};
     return true;
   }
@@ -281,7 +280,8 @@ static esp_err_t restore_profile(const uint8_t *data, size_t size) {
     const uint8_t *entry = data + offset + 2;
     const uint32_t chord = read_chord(entry);
     if (phases > MACRO_BYTES || phases > size - offset - 5 ||
-        chord > PHYSICAL_MASK || (!!phases != !!chord) ||
+        chord > PHYSICAL_MASK || (!phases && chord) ||
+        (!chord && phases && (data[1] < 3 || phases == 1)) ||
         (phases && !(data[1] == 3 && phases == 1 &&
           valid_pad_action(entry[3])) &&
          !valid_phases(entry + 3, phases))) return ESP_ERR_INVALID_ARG;
@@ -397,6 +397,14 @@ static esp_err_t start_sequence(httpd_req_t *req) {
   return httpd_resp_send(req, "", 0);
 }
 
+static void play_steam_macro(const steam_macro_t *macro) {
+  if (!macro->size) return;
+  uint8_t *phases = malloc(macro->size);
+  if (!phases) return;
+  memcpy(phases, macro->phases, macro->size);
+  activate_sequence(phases, macro->size, true);
+}
+
 // A tap fires on release. A hold fires once at the threshold.
 static void update_pad_trigger(unsigned slot, unsigned command, bool held,
                                bool was_held, bool blocked, TickType_t now) {
@@ -429,7 +437,10 @@ bool phone_read(uint8_t input[7]) {
   const TickType_t now = xTaskGetTickCount();
   const bool manual = uxQueueMessagesWaiting(input_queue) ||
       (manual_seen && now - last_manual < pdMS_TO_TICKS(350));
-  const uint32_t pressed = steam_map_status(NULL);
+  uint8_t pad_modes[3];
+  steam_active_pad_modes(pad_modes);
+  uint32_t pressed = steam_map_status(NULL);
+  if (pad_modes[0] == STEAM_LEFT_PAD_RADIAL) pressed &= ~(1U << 17);
   const bool cancel = (pressed & CANCEL_CHORD) == CANCEL_CHORD;
   const bool cycle = profile_chord && pressed == profile_chord && enabled_profiles;
   static bool cycle_held;
@@ -463,14 +474,15 @@ bool phone_read(uint8_t input[7]) {
     if (!held) continue;
     held_sequence_trigger = true;
     if (cancel || cycle || sequence || manual || (latched_macros & bit) || !phone_switch_connected()) continue;
-    uint8_t *phases = malloc(macro->size);
-    if (phases) {
-      memcpy(phases, macro->phases, macro->size);
-      activate_sequence(phases, macro->size, true);
-    }
+    play_steam_macro(macro);
   }
   latched_macros = held_macros;
   steam_hold_trackball(hold_trackball);
+  uint8_t radial_slot;
+  if (steam_read_radial_slot(&radial_slot) && radial_slot < MACRO_SLOTS &&
+      !cancel && !cycle && !sequence && !manual && phone_switch_connected()) {
+    play_steam_macro(&macros[radial_slot]);
+  }
   if (cancel || cycle) {
     memcpy(input, neutral, sizeof(neutral));
     received = true;
@@ -662,9 +674,11 @@ static esp_err_t network_status(httpd_req_t *req) {
   const unsigned cycle_profiles = enabled_profiles;
   const unsigned cycle_chord = profile_chord;
   unsigned chords[MACRO_SLOTS], actions[MACRO_SLOTS];
+  unsigned macro_slots = 0;
   for (unsigned i = 0; i < MACRO_SLOTS; ++i) {
     chords[i] = macros[i].chord;
     actions[i] = macros[i].pad_action;
+    if (macros[i].size || actions[i]) macro_slots |= 1U << i;
   }
   xSemaphoreGive(input_lock);
   const steam_diagnostics_t steam = steam_diagnostics();
@@ -695,7 +709,7 @@ static esp_err_t network_status(httpd_req_t *req) {
   steam_active_pad_modes(active_modes);
   char response[1320];
   snprintf(response, sizeof(response),
-           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_macro_actions\":[%u,%u,%u,%u],\"steam_active_pads\":[%u,%u],\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u,\"steam_has_peer\":%s,\"steam_paused\":%s,\"steam_input_ms\":%d,\"switch_report_ms\":%d,\"switch_buttons\":%u,\"steam_pad_modes\":[%u,%u,%u],\"steam_rumble_gain\":%u,\"steam_saved_address\":\"%s\",\"steam_failed_step\":\"%s\",\"steam_disconnect_reason\":%d,\"steam_gatt_error\":%d}",
+           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_macro_actions\":[%u,%u,%u,%u],\"steam_macro_slots\":%u,\"steam_active_pads\":[%u,%u],\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u,\"steam_has_peer\":%s,\"steam_paused\":%s,\"steam_input_ms\":%d,\"switch_report_ms\":%d,\"switch_buttons\":%u,\"steam_pad_modes\":[%u,%u,%u],\"steam_rumble_gain\":%u,\"steam_saved_address\":\"%s\",\"steam_failed_step\":\"%s\",\"steam_disconnect_reason\":%d,\"steam_gatt_error\":%d}",
            ip, hostname, saved ? "true" : "false",
            esp_ota_get_app_description()->version,
            phone_switch_connected() ? "true" : "false",
@@ -703,7 +717,7 @@ static esp_err_t network_status(httpd_req_t *req) {
            steam_rumble_enabled() ? "true" : "false",
            steam_jingle_autoplay() ? "true" : "false", steam_jingle_custom() ? "true" : "false",
            steam.step, steam.issue, steam.advertisements, steam.rssi, mapping, pressed, chords[0], chords[1], chords[2], chords[3],
-           actions[0], actions[1], actions[2], actions[3],
+           actions[0], actions[1], actions[2], actions[3], macro_slots,
            (unsigned)active_modes[0], (unsigned)active_modes[1], steam_profile(),
            (unsigned)trackpad[0], (unsigned)trackpad[1], (unsigned)trackpad[2],
            position & 255, position >> 8, cycle_profiles, cycle_chord,

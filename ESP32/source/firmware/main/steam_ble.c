@@ -113,7 +113,9 @@ static scan_link_t scan_links[STEAM_SCAN_LIMIT];
 static esp_ble_addr_type_t opening_type;
 static bool open_after_scan;
 static esp_err_t start_scan(bool reconnect, const uint8_t *address, bool browse);
-static QueueHandle_t frames;
+static QueueHandle_t frames, radial_clicks;
+static int previous_radial_slot = -1;
+static bool steering_centered;
 static uint8_t segments[8 * 18], next_segment;
 static volatile uint32_t buttons;
 static int16_t lx, ly, px, py, rx, ry;
@@ -214,6 +216,7 @@ static void load_map(unsigned profile) {
   memcpy(active_pad_modes, modes, sizeof(active_pad_modes));
   trackpad_position = 0x8080;
   portEXIT_CRITICAL(&map_lock);
+  if (radial_clicks) xQueueReset(radial_clicks);
 }
 
 void steam_pad_modes(uint8_t modes[3]) {
@@ -341,24 +344,54 @@ static uint8_t trackpad_axis(int16_t value, unsigned gain, unsigned dead_zone, b
   return output < 0 ? 0 : output > 255 ? 255 : output;
 }
 
+// Cardinal sectors share the four profile macro slots in clockwise order.
+static int radial_slot(int16_t x, int16_t y) {
+  const int ax = abs((int)x), ay = abs((int)y);
+  if (ax < 8500 && ay < 8500) return -1;
+  if (ay >= ax) return y > 0 ? 0 : 2;
+  return x > 0 ? 1 : 3;
+}
+
+bool steam_read_radial_slot(uint8_t *slot) {
+  if (!radial_clicks || xQueueReceive(radial_clicks, slot, 0) != pdTRUE) return false;
+  uint8_t modes[3];
+  steam_active_pad_modes(modes);
+  return state == READY && modes[0] == STEAM_LEFT_PAD_RADIAL;
+}
+
+static int16_t precision_axis(int16_t value, unsigned dead_zone) {
+  // Keep the configured dead zone and full range while softening the response.
+  const int threshold = 32767 * dead_zone / 100;
+  int magnitude = abs((int)value);
+  if (magnitude <= threshold) return value;
+  if (magnitude > 32767) magnitude = 32767;
+  const int range = 32767 - threshold;
+  const int linear = magnitude - threshold;
+  const int squared = linear * linear / range;
+  const int cubic = squared * linear / range;
+  const int curved = threshold + (linear + 3 * cubic) / 4;
+  return value < 0 ? -curved : curved;
+}
+
 static void emit_frame(bool right_moved) {
   static TickType_t released_at;
   const TickType_t now = xTaskGetTickCount();
   uint8_t map[STEAM_MAP_SIZE];
   const uint32_t pressed = steam_map_status(map);
+  steam_frame_t report = {0};
+  uint8_t modes[3];
+  report.hold_generation = effective_pad_modes(modes);
+  const uint32_t controls = modes[0] == STEAM_LEFT_PAD_RADIAL ? pressed & ~(1U << 17) : pressed;
   uint32_t mapped = 0;
   for (unsigned i = 0; i < STEAM_MAP_SIZE; ++i) {
-    if (pressed & (1U << i)) mapped |= 1U << map[i];
+    if (controls & (1U << i)) mapped |= 1U << map[i];
   }
-  steam_frame_t report = {0};
   uint8_t *frame = report.input;
   memcpy(frame, neutral, sizeof(report.input));
   frame[1] = mapped >> 1;
   frame[0] = (mapped >> 9) & 0x3f;
   int x = !!(mapped & (1U << 17)) - !!(mapped & (1U << 18));
   int y = !!(mapped & (1U << 16)) - !!(mapped & (1U << 15));
-  uint8_t modes[3];
-  report.hold_generation = effective_pad_modes(modes);
   report.right_mode = modes[1];
   const uint32_t raw = buttons;
   const bool left_touch = raw & 0x80000;
@@ -374,16 +407,19 @@ static void emit_frame(bool right_moved) {
   }
   static const uint8_t hats[3][3] = {{7,0,1},{6,8,2},{5,4,3}};
   frame[2] = hats[y + 1][x + 1];
-  frame[3] = axis(modes[0] == 2 && left_touch ? px : lx, false);
-  frame[4] = axis(modes[0] == 2 && left_touch ? py : ly, true);
+  const bool steering = modes[0] == STEAM_LEFT_PAD_STEERING && left_touch;
+  frame[3] = axis(steering || (modes[0] == 2 && left_touch) ? px : lx, false);
+  frame[4] = axis(steering ? 0 : modes[0] == 2 && left_touch ? py : ly, true);
 
   const unsigned touch = (left_touch ? 1 : 0) | (right_touch ? 2 : 0);
   const bool previous_right = previous_touch & 2;
+  const bool edge_spin = modes[1] == STEAM_RIGHT_PAD_EDGE_SPIN;
+  const bool trackball = modes[1] == 1;
   if (modes[1] != emitted_right_mode || report.hold_generation != emitted_hold_generation ||
       (right_touch && !previous_right)) {
     velocity_x = velocity_y = 0;
     last_right_move = now;
-  } else if (modes[1] == 1 && right_touch && right_moved) {
+  } else if ((trackball || edge_spin) && right_touch && right_moved) {
     const unsigned elapsed = (now - last_right_move) * portTICK_PERIOD_MS;
     const unsigned ms = elapsed < 5 ? 5 : elapsed > 50 ? 50 : elapsed;
     // Weight the latest movement most heavily so a quick flick can accelerate or reverse.
@@ -403,26 +439,39 @@ static void emit_frame(bool right_moved) {
   steam_trackpad_status(settings, &unused);
   report.absolute_x = right_touch ? trackpad_axis(rx, settings[0], settings[1], false) : 128;
   report.absolute_y = right_touch ? trackpad_axis(ry, settings[0], settings[1], !settings[2]) : 128;
-  if (modes[1] == 1) {
+  if (trackball || (edge_spin && right_touch)) {
     const bool stale = right_touch && now - last_right_move > pdMS_TO_TICKS(50);
     const int vx = stale ? 0 : velocity_x > 32767 ? 32767 : velocity_x < -32767 ? -32767 : velocity_x;
     const int vy = stale ? 0 : velocity_y > 32767 ? 32767 : velocity_y < -32767 ? -32767 : velocity_y;
-    frame[5] = trackpad_axis(vx, settings[0], settings[1], false);
-    frame[6] = trackpad_axis(vy, settings[0], settings[1], !settings[2]);
-    report.coasting = !right_touch;
+    const uint32_t radius_sq = (uint32_t)((int)rx * rx) + (uint32_t)((int)ry * ry);
+    const bool on_rim = edge_spin && radius_sq >= 25500U * 25500U;
+    frame[5] = trackpad_axis(on_rim ? rx : vx, settings[0], settings[1], false);
+    frame[6] = trackpad_axis(on_rim ? ry : vy, settings[0], settings[1], !settings[2]);
+    report.coasting = trackball && !right_touch;
     report.released_at = released_at;
   } else if (modes[1] == 0 || modes[1] == 3) {
     frame[5] = report.absolute_x;
     if (modes[1] == 0) frame[6] = report.absolute_y;
+  } else if (modes[1] == STEAM_RIGHT_PAD_PRECISION && right_touch) {
+    frame[5] = trackpad_axis(precision_axis(rx, settings[1]), settings[0], settings[1], false);
+    frame[6] = trackpad_axis(precision_axis(ry, settings[1]), settings[0], settings[1], !settings[2]);
   }
   const unsigned touched = touch & ~previous_touch;
   const uint32_t clicked = (raw & ~previous_pad_buttons) >> 17;
+  const int selection = modes[0] == STEAM_LEFT_PAD_RADIAL && left_touch ? radial_slot(px, py) : -1;
+  if (selection >= 0 && (clicked & 1) && radial_clicks) {
+    const uint8_t slot = selection;
+    xQueueOverwrite(radial_clicks, &slot);
+  }
+  const bool at_steering_center = steering && abs((int)px) <= 3500;
   if (modes[2] && !jingle_playing) {
     for (unsigned pad = 0; pad < 2; ++pad) {
       const unsigned bit = 1U << pad;
       if (clicked & bit) {
         pulse_pad(pad, 270, 8 + modes[2] / 4);
-      } else if ((touched & bit) && now - last_pad_feedback[pad] >= pdMS_TO_TICKS(45)) {
+      } else if (((touched & bit) || (pad == 0 && ((selection >= 0 && selection != previous_radial_slot) ||
+                   (at_steering_center && !steering_centered)))) &&
+                 now - last_pad_feedback[pad] >= pdMS_TO_TICKS(45)) {
         pulse_pad(pad, 410, 4 + modes[2] / 8);
       } else {
         continue;
@@ -430,6 +479,8 @@ static void emit_frame(bool right_moved) {
       last_pad_feedback[pad] = now;
     }
   }
+  previous_radial_slot = selection;
+  steering_centered = at_steering_center;
   previous_touch = touch;
   previous_pad_buttons = raw;
   trackpad_position = frame[5] | ((uint16_t)frame[6] << 8);
@@ -729,6 +780,9 @@ static void reset_link(steam_state_t next) {
   buttons = 0;
   input_seen = false;
   previous_touch = 0;
+  previous_radial_slot = -1;
+  steering_centered = false;
+  if (radial_clicks) xQueueReset(radial_clicks);
   previous_pad_buttons = 0;
   velocity_x = velocity_y = 0;
   lx = ly = px = py = rx = ry = 0;
@@ -1174,7 +1228,8 @@ void steam_init(void) {
   }
   load_map(active_profile);
   frames = xQueueCreate(1, sizeof(steam_frame_t));
-  if (!frames || esp_ble_gap_register_callback(gap_event) != ESP_OK ||
+  radial_clicks = xQueueCreate(1, sizeof(uint8_t));
+  if (!frames || !radial_clicks || esp_ble_gap_register_callback(gap_event) != ESP_OK ||
       esp_ble_gattc_register_callback(gatt_event) != ESP_OK) {
     steam_error("initialization");
     return;
@@ -1372,7 +1427,7 @@ bool steam_read(uint8_t input[7]) {
           input[i] = 128 + ((int)input[i] - 128) * remaining / (int)duration;
         }
       }
-    } else if (modes[1] == 1 && steam_input_age() > 100) {
+    } else if ((modes[1] == 1 || modes[1] == STEAM_RIGHT_PAD_EDGE_SPIN) && steam_input_age() > 100) {
       input[5] = input[6] = 128;
     }
   }

@@ -262,7 +262,14 @@ mode until it is changed again or the profile is reloaded. Trackball mode derive
 stick deflection from swipe speed. Faster flicks coast longer, up to 650 ms.
 For a momentary override, bind **Trackball while held**. Hold the paddle while
 you swipe and lift your thumb, then release the paddle to stop the coast
-and return to the prior pad mode. Touch and click feedback has a per-profile
+and return to the prior pad mode. **Edge spin** uses right-pad swipes for aiming and keeps turning near the rim.
+**Precision aim** softens right-pad movement near the center. **Steering**
+maps the left pad to the left stick’s horizontal axis. **Radial macro menu**
+plays the current profile’s sequence slots 1–4 by clicking up, right, down,
+or left. Leave the macro trigger blank for a radial-only sequence. Enable
+touch and click feedback for tactile ticks when moving between sectors.
+
+Touch and click feedback has a per-profile
 strength setting. Switch HD Rumble is translated independently per side
 using the dominant encoded band for each actuator. The strength control
 limits pulse duration on the Steam Controller.

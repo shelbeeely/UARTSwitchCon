@@ -34,7 +34,15 @@ bool steam_reconnect_paused(void);
 void steam_pause_reconnect(bool paused);
 esp_err_t steam_reconnect_now(void);
 esp_err_t steam_forget_peer(void);
-enum { STEAM_LEFT_PAD_MODE_MAX = 3, STEAM_RIGHT_PAD_MODE_MAX = 4 };
+enum {
+  STEAM_LEFT_PAD_STEERING = 4, STEAM_LEFT_PAD_RADIAL,
+  STEAM_LEFT_PAD_MODE_MAX = STEAM_LEFT_PAD_RADIAL
+};
+enum {
+  STEAM_RIGHT_PAD_EDGE_SPIN = 5, STEAM_RIGHT_PAD_PRECISION,
+  STEAM_RIGHT_PAD_MODE_MAX = STEAM_RIGHT_PAD_PRECISION
+};
+bool steam_read_radial_slot(uint8_t *slot);
 enum { STEAM_PAD_TOGGLE_TRACKBALL = 1, STEAM_PAD_CYCLE_LEFT, STEAM_PAD_CYCLE_RIGHT, STEAM_PAD_TRACKBALL_WHILE_HELD };
 void steam_pad_modes(uint8_t modes[3]);
 void steam_active_pad_modes(uint8_t modes[3]);

@@ -455,7 +455,7 @@ If the console asks, press and hold L + R below.</p>
 </details>
 <details>
 <summary>Macro triggers</summary>
-<p>Choose one paddle or a combination of inputs. Hold the selected inputs together and release before triggering it again.</p>
+<p>Choose one paddle or a combination of inputs. Leave the trigger blank to use a button sequence only from the radial menu.</p>
 <form id="steam-macro-form">
   <label>Macro slot <select id="steam-macro-slot"></select></label>
   <p id="steam-macro-current"></p>
@@ -492,10 +492,10 @@ If the console asks, press and hold L + R below.</p>
 <summary>Trackpads</summary>
 <form id="steam-trackpad-form">
   <label>Left pad mode
-    <select id="steam-left-mode"><option value="0">D-pad on click</option><option value="1">D-pad on touch</option><option value="2">Left stick on touch</option><option value="3">Off</option></select>
+    <select id="steam-left-mode"><option value="0">D-pad on click</option><option value="1">D-pad on touch</option><option value="2">Left stick on touch</option><option value="3">Off</option><option value="4">Steering</option><option value="5">Radial macro menu</option></select>
   </label>
   <label>Right pad mode
-    <select id="steam-right-mode"><option value="0">Right stick</option><option value="1">Trackball camera</option><option value="2">D-pad on touch</option><option value="3">Horizontal camera</option><option value="4">Off</option></select>
+    <select id="steam-right-mode"><option value="0">Right stick</option><option value="1">Trackball camera</option><option value="2">D-pad on touch</option><option value="3">Horizontal camera</option><option value="4">Off</option><option value="5">Edge spin</option><option value="6">Precision aim</option></select>
   </label>
   <label>Touch and click feedback (%) <input id="steam-pad-feedback" type="number" min="0" max="100" required></label>
   <label>Sensitivity (%) <input id="steam-pad-gain" type="number" min="25" max="200" required></label>
@@ -503,6 +503,7 @@ If the console asks, press and hold L + R below.</p>
   <label><input id="steam-pad-invert" type="checkbox"> Invert vertical look</label>
   <button type="submit">Save for this profile</button>
 </form>
+<p id="steam-radial-help" hidden>Click ↑, →, ↓, or ← on the left pad to play macro slots 1–4 for this profile.</p>
 <p id="steam-active-pads"></p>
 <p id="steam-pad-position" role="status"></p>
 <p id="steam-pad-status" role="status"></p>
@@ -1543,6 +1544,7 @@ const macroRemove = document.querySelector('#steam-macro-remove');
 const macroStatus = document.querySelector('#steam-macro-status');
 const macroCurrent = document.querySelector('#steam-macro-current');
 let deviceChords = [];
+let deviceMacroSlots = 0;
 let macroBusy = false;
 for (let slot = 0; slot < 4; slot++) macroSlot.add(new Option(`Slot ${slot + 1}`, slot));
 const macroButtons = steamInputNames.map((name, index) => {
@@ -1557,11 +1559,11 @@ const macroButtons = steamInputNames.map((name, index) => {
 
 function showSteamMacros() {
   const chord = deviceChords[Number(macroSlot.value)] || 0;
-  const current = chord ? steamInputNames.filter((_, index) => chord & (1 << index)).join(' + ') : 'No trigger saved';
+  const current = chord ? steamInputNames.filter((_, index) => chord & (1 << index)).join(' + ') : deviceMacroSlots & (1 << Number(macroSlot.value)) ? 'Radial menu only' : 'No trigger saved';
   const savedAction = deviceActions[Number(macroSlot.value)];
   macroCurrent.textContent = savedAction ? current + ' · ' + macroAction.options[savedAction & 127].textContent + (savedAction === 4 ? '' : savedAction & 128 ? ' (hold)' : ' (tap)') : current;
   macroSave.disabled = changingProfile || deviceChords.length !== 4 || macroBusy;
-  macroRemove.disabled = changingProfile || !chord || macroBusy;
+  macroRemove.disabled = changingProfile || !(deviceMacroSlots & (1 << Number(macroSlot.value))) || macroBusy;
 }
 macroSlot.addEventListener('change', () => {
   const chord = deviceChords[Number(macroSlot.value)] || 0;
@@ -1597,15 +1599,15 @@ async function submitSteamMacro(remove) {
   try {
     let body = new Uint8Array([13, slot]);
     if (!remove) {
-      if (!chord) throw new Error('Select a paddle or button combination.');
-      if ((chord & cancelMask) === cancelMask || (cycleMask && (cycleMask & chord) === chord)) {
+      const action = Number(macroAction.value);
+      if (!chord && action) throw new Error('Select a paddle or button combination.');
+      if ((chord & cancelMask) === cancelMask || (chord && cycleMask && (cycleMask & chord) === chord)) {
         throw new Error('This trigger overlaps a controller shortcut.');
       }
-      if (deviceChords.some((saved, index) => index !== slot && saved &&
+      if (chord && deviceChords.some((saved, index) => index !== slot && saved &&
           ((saved & chord) === saved || (saved & chord) === chord))) {
         throw new Error('This trigger overlaps another macro in this profile.');
       }
-      const action = Number(macroAction.value);
       const phases = action ? [action === 4 ? action : action | Number(padTrigger.value)] : draftMacroPhases();
       if (phases.length > 1000) throw new Error('Use a shorter sequence for an on-device macro.');
       body = new Uint8Array([12, slot, chord & 255, (chord >> 8) & 255, chord >> 16, ...phases]);
@@ -1700,6 +1702,9 @@ rumbleForm.addEventListener('submit', async event => {
 
 const trackpadForm = document.querySelector('#steam-trackpad-form');
 const trackpadLeftMode = document.querySelector('#steam-left-mode');
+trackpadLeftMode.addEventListener('change', () => {
+  document.querySelector('#steam-radial-help').hidden = trackpadLeftMode.value !== '5';
+});
 const trackpadRightMode = document.querySelector('#steam-right-mode');
 const trackpadFeedback = document.querySelector('#steam-pad-feedback');
 const trackpadGain = document.querySelector('#steam-pad-gain');
@@ -1888,7 +1893,7 @@ function validateBackup(backup) {
   const integers = (items, count, max) => Array.isArray(items) && items.length === count &&
     items.every(value => Number.isInteger(value) && value >= 0 && value <= max);
   if (![1, 2, 3].includes(backup?.version) ||
-      (backup.version >= 2 && (!integers(backup.pads, 3, 100) || backup.pads[0] > 3 || backup.pads[1] > 4)) ||
+      (backup.version >= 2 && (!integers(backup.pads, 3, 100) || backup.pads[0] > 5 || backup.pads[1] > 6)) ||
       !integers(backup.map, 20, 19) ||
       backup.map.some((value, index) => value === 19 && index !== 17) ||
       !integers(backup.trackpad, 3, 200) || backup.trackpad[0] < 25 ||
@@ -1900,7 +1905,8 @@ function validateBackup(backup) {
     if (!macro || !Number.isInteger(macro.chord) || macro.chord < 0 || macro.chord > 0xfffff ||
         !Array.isArray(macro.phases) || macro.phases.length > 1000 ||
         !integers(macro.phases, macro.phases.length, 255) ||
-        Boolean(macro.phases.length) !== Boolean(macro.chord)) throw new Error('Invalid macro in profile backup.');
+        (!macro.phases.length && macro.chord) ||
+        (!macro.chord && macro.phases.length && (backup.version < 3 || macro.phases.length === 1))) throw new Error('Invalid macro in profile backup.');
     if (backup.version === 3 && macro.phases.length === 1 &&
         (macro.phases[0] === 4 || ((macro.phases[0] & 127) >= 1 && (macro.phases[0] & 127) <= 3))) continue;
     if (macro.phases.length % 5) throw new Error('Invalid macro timing in profile backup.');
@@ -2216,9 +2222,11 @@ async function updateSettings() {
     }
     showSteamMap(data);
     deviceChords = Array.isArray(data.steam_macros) ? data.steam_macros : [];
+    deviceMacroSlots = data.steam_macro_slots ?? deviceChords.reduce((mask, chord, i) => chord ? mask | (1 << i) : mask, 0);
     deviceActions = Array.isArray(data.steam_macro_actions) ? data.steam_macro_actions : [];
     if (Array.isArray(data.steam_active_pads)) {
       const [left, right] = data.steam_active_pads;
+      document.querySelector('#steam-radial-help').hidden = left !== 5 && trackpadLeftMode.value !== '5';
       document.querySelector('#steam-active-pads').textContent =
         `Active modes · Left: ${trackpadLeftMode.options[left].textContent} · Right: ${trackpadRightMode.options[right].textContent}`;
     }

@@ -92,7 +92,7 @@ Steam Controller pairing diagnostics in `GET /status` include `steam_step`, `ste
 
 Command 10 sets the 20 button bindings in Steam report bit order (bits 0–18, then stick click at bit 22). Outputs 0–19 are unassigned, Y, B, A, X, L, R, ZL, ZR, Minus, Plus, L3, R3, Home, Capture, Up, Down, Right, Left, and trackpad-position D-pad (left trackpad click only). Command 11 restores defaults. The device stores the mapping in NVS. Status includes the mapping as hexadecimal bytes in `steam_map` and held inputs as a bitmask in `steam_pressed`.
 
-Command 12 saves a Steam macro. Send a slot byte (0–3), a three-byte little-endian physical input mask in mapping order, and either 5–1000 bytes of normal sequence phases or a one-byte pad action. Pad actions are 1 to toggle the right pad between Right stick and Trackball camera, 2 to cycle left pad modes, and 3 to cycle right pad modes. Set bit 7 to trigger on a 350 ms hold. With bit 7 clear, actions 1–3 trigger on tap release. Action 4 enables Trackball camera only while the trigger is held. Status lists saved macro actions in `steam_macro_actions` and current left/right modes in `steam_active_pads`. Command 13 deletes the slot named by its single payload byte. Status publishes the four trigger masks in `steam_macros`, with zero for an empty slot. A held trigger runs once until released.
+Command 12 saves a Steam macro. Send a slot byte (0–3), a three-byte little-endian physical input mask in mapping order, and either 5–1000 bytes of normal sequence phases or a one-byte pad action. Pad actions are 1 to toggle the right pad between Right stick and Trackball camera, 2 to cycle left pad modes, and 3 to cycle right pad modes. Set bit 7 to trigger on a 350 ms hold. With bit 7 clear, actions 1–3 trigger on tap release. Action 4 enables Trackball camera only while the trigger is held. A zero trigger mask with sequence phases creates a radial-menu-only binding. Status publishes the occupied slots as a bitmask in `steam_macro_slots` and lists saved macro actions in `steam_macro_actions` and current left/right modes in `steam_active_pads`. Command 13 deletes the slot named by its single payload byte. Status publishes the four trigger masks in `steam_macros`, with zero for an empty slot. A held trigger runs once until released.
 
 Command 14 selects the active game profile. Send the profile ID as one byte
 after the command. IDs are 0 for General, 1 for Vice City, 2 for San Andreas
@@ -114,8 +114,8 @@ older versions store only sequences. Restoring or copying activates the target.
 
 Steam commands 19 and 20 forget or reconnect the remembered BLE controller.
 Command 21 takes 0 (resume) or 1 (pause background reconnect). Command 22
-saves left pad mode (click D-pad, touch D-pad, left stick, off), right pad mode
-(right stick, trackball, touch D-pad, horizontal camera, off), and touch/click
+saves left pad mode (click D-pad, touch D-pad, left stick, off, steering, radial macro menu), right pad mode
+(right stick, trackball, touch D-pad, horizontal camera, off, edge spin, precision aim), and touch/click
 strength (0–100). Command 23 saves global Switch rumble strength (0–100).
 
 Steam command 24 starts a nearby BLE discovery scan. Discovery does not
