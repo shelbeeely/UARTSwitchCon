@@ -85,6 +85,7 @@ static void activate_sequence(uint8_t *phases, size_t size, bool from_steam) {
 static bool valid_pad_action(uint8_t command) {
   const unsigned action = command & ~PAD_ACTION_HOLD;
   if (command == STEAM_PAD_TRACKBALL_WHILE_HELD) return true;
+  if (action == STEAM_PAD_SWAP_LEFT) return true;
   return action >= STEAM_PAD_TOGGLE_TRACKBALL && action <= STEAM_PAD_CYCLE_RIGHT;
 }
 
@@ -440,7 +441,7 @@ bool phone_read(uint8_t input[7]) {
   uint8_t pad_modes[3];
   steam_active_pad_modes(pad_modes);
   uint32_t pressed = steam_map_status(NULL);
-  if (pad_modes[0] == STEAM_LEFT_PAD_RADIAL) pressed &= ~(1U << 17);
+  if (pad_modes[0] == STEAM_LEFT_PAD_RADIAL) pressed &= ~(1U << (steam_left_swapped() ? 19 : 17));
   const bool cancel = (pressed & CANCEL_CHORD) == CANCEL_CHORD;
   const bool cycle = profile_chord && pressed == profile_chord && enabled_profiles;
   static bool cycle_held;
@@ -601,8 +602,8 @@ static esp_err_t steam_control(httpd_req_t *req) {
       (command == 16 && size != 5) ||
       (command == 21 && size != 2) ||
       (command == 22 && size != 4) ||
-      (command == 23 && size != 2) ||
-      (command != 0 && command != 9 && command != 10 && command != 12 && command != 13 && command != 14 && command != 15 && command != 16 && command != 21 && command != 22 && command != 23 && size != 1)) {
+      ((command == 23 || command == 28) && size != 2) ||
+      (command != 0 && command != 9 && command != 10 && command != 12 && command != 13 && command != 14 && command != 15 && command != 16 && command != 21 && command != 22 && command != 23 && command != 28 && size != 1)) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Steam Controller payload");
   }
   xSemaphoreTake(profile_lock, portMAX_DELAY);
@@ -648,6 +649,10 @@ static esp_err_t steam_control(httpd_req_t *req) {
     case 22: result = steam_set_pad_modes(body + 1); break;
     case 23: result = steam_set_rumble_gain(body[1]); break;
     case 24: result = steam_scan_nearby(); break;
+    case 28:
+      if (body[1] > 1) result = ESP_ERR_INVALID_ARG;
+      else steam_set_left_swap(body[1] != 0);
+      break;
     default: result = ESP_ERR_INVALID_ARG; break;
   }
   xSemaphoreGive(profile_lock);
@@ -709,7 +714,7 @@ static esp_err_t network_status(httpd_req_t *req) {
   steam_active_pad_modes(active_modes);
   char response[1320];
   snprintf(response, sizeof(response),
-           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_macro_actions\":[%u,%u,%u,%u],\"steam_macro_slots\":%u,\"steam_active_pads\":[%u,%u],\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u,\"steam_has_peer\":%s,\"steam_paused\":%s,\"steam_input_ms\":%d,\"switch_report_ms\":%d,\"switch_buttons\":%u,\"steam_pad_modes\":[%u,%u,%u],\"steam_rumble_gain\":%u,\"steam_saved_address\":\"%s\",\"steam_failed_step\":\"%s\",\"steam_disconnect_reason\":%d,\"steam_gatt_error\":%d}",
+           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_macro_actions\":[%u,%u,%u,%u],\"steam_macro_slots\":%u,\"steam_active_pads\":[%u,%u],\"steam_left_swapped\":%s,\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u,\"steam_has_peer\":%s,\"steam_paused\":%s,\"steam_input_ms\":%d,\"switch_report_ms\":%d,\"switch_buttons\":%u,\"steam_pad_modes\":[%u,%u,%u],\"steam_rumble_gain\":%u,\"steam_saved_address\":\"%s\",\"steam_failed_step\":\"%s\",\"steam_disconnect_reason\":%d,\"steam_gatt_error\":%d}",
            ip, hostname, saved ? "true" : "false",
            esp_ota_get_app_description()->version,
            phone_switch_connected() ? "true" : "false",
@@ -718,7 +723,7 @@ static esp_err_t network_status(httpd_req_t *req) {
            steam_jingle_autoplay() ? "true" : "false", steam_jingle_custom() ? "true" : "false",
            steam.step, steam.issue, steam.advertisements, steam.rssi, mapping, pressed, chords[0], chords[1], chords[2], chords[3],
            actions[0], actions[1], actions[2], actions[3], macro_slots,
-           (unsigned)active_modes[0], (unsigned)active_modes[1], steam_profile(),
+           (unsigned)active_modes[0], (unsigned)active_modes[1], steam_left_swapped() ? "true" : "false", steam_profile(),
            (unsigned)trackpad[0], (unsigned)trackpad[1], (unsigned)trackpad[2],
            position & 255, position >> 8, cycle_profiles, cycle_chord,
            steam_has_peer() ? "true" : "false", steam_reconnect_paused() ? "true" : "false",

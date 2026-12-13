@@ -21,7 +21,7 @@ static volatile TickType_t last_input_at;
 static volatile bool input_seen;
 static uint8_t pad_modes[3]; // left mode, right mode, touch/click feedback strength
 static uint8_t active_pad_modes[2];
-static bool trackball_held;
+static bool trackball_held, left_swapped;
 static unsigned hold_generation;
 static unsigned emitted_right_mode, emitted_hold_generation;
 static int16_t previous_rx, previous_ry;
@@ -248,9 +248,25 @@ void steam_hold_trackball(bool held) {
   portEXIT_CRITICAL(&map_lock);
 }
 
+bool steam_left_swapped(void) {
+  portENTER_CRITICAL(&map_lock);
+  const bool swapped = left_swapped;
+  portEXIT_CRITICAL(&map_lock);
+  return swapped;
+}
+
+void steam_set_left_swap(bool swapped) {
+  portENTER_CRITICAL(&map_lock);
+  left_swapped = swapped;
+  portEXIT_CRITICAL(&map_lock);
+}
+
 void steam_apply_pad_action(unsigned action) {
   portENTER_CRITICAL(&map_lock);
   switch (action) {
+    case STEAM_PAD_SWAP_LEFT:
+      left_swapped = !left_swapped;
+      break;
     case STEAM_PAD_TOGGLE_TRACKBALL:
       active_pad_modes[1] = active_pad_modes[1] == 1 ? 0 : 1;
       break;
@@ -381,7 +397,14 @@ static void emit_frame(bool right_moved) {
   steam_frame_t report = {0};
   uint8_t modes[3];
   report.hold_generation = effective_pad_modes(modes);
-  const uint32_t controls = modes[0] == STEAM_LEFT_PAD_RADIAL ? pressed & ~(1U << 17) : pressed;
+  const bool swap_left = steam_left_swapped();
+  uint32_t controls = pressed;
+  if (swap_left) {
+    const uint32_t clicks = controls & ((1U << 17) | (1U << 19));
+    controls ^= clicks;
+    controls |= ((clicks & (1U << 17)) << 2) | ((clicks & (1U << 19)) >> 2);
+  }
+  if (modes[0] == STEAM_LEFT_PAD_RADIAL) controls &= ~(1U << 17);
   uint32_t mapped = 0;
   for (unsigned i = 0; i < STEAM_MAP_SIZE; ++i) {
     if (controls & (1U << i)) mapped |= 1U << map[i];
@@ -394,12 +417,20 @@ static void emit_frame(bool right_moved) {
   int y = !!(mapped & (1U << 16)) - !!(mapped & (1U << 15));
   report.right_mode = modes[1];
   const uint32_t raw = buttons;
-  const bool left_touch = raw & 0x80000;
+  const bool physical_left_touch = raw & 0x80000;
+  const int16_t left_pad_x = swap_left ? lx : px;
+  const int16_t left_pad_y = swap_left ? ly : py;
+  const int16_t left_stick_x = swap_left ? (physical_left_touch ? px : 0) : lx;
+  const int16_t left_stick_y = swap_left ? (physical_left_touch ? py : 0) : ly;
+  const bool left_touch = swap_left ?
+      abs((int)lx) > 8500 || abs((int)ly) > 8500 || (pressed & (1U << 19)) :
+      physical_left_touch;
   const bool right_touch = raw & 0x100000;
+  const bool pad_uses_stick = modes[0] == 2 || modes[0] == STEAM_LEFT_PAD_STEERING;
   if (!(mapped & (15U << 15))) {
-    if ((modes[0] == 0 && (mapped & (1U << 19))) || (modes[0] == 1 && left_touch)) {
-      x = (px > 9000) - (px < -9000);
-      y = (py < -9000) - (py > 9000);
+    if ((modes[0] == 0 && (mapped & (1U << 19))) || (left_touch && (modes[0] == 1 || (swap_left && pad_uses_stick)))) {
+      x = (left_pad_x > 9000) - (left_pad_x < -9000);
+      y = (left_pad_y < -9000) - (left_pad_y > 9000);
     } else if (modes[1] == 2 && right_touch) {
       x = (rx > 9000) - (rx < -9000);
       y = (ry < -9000) - (ry > 9000);
@@ -408,10 +439,12 @@ static void emit_frame(bool right_moved) {
   static const uint8_t hats[3][3] = {{7,0,1},{6,8,2},{5,4,3}};
   frame[2] = hats[y + 1][x + 1];
   const bool steering = modes[0] == STEAM_LEFT_PAD_STEERING && left_touch;
-  frame[3] = axis(steering || (modes[0] == 2 && left_touch) ? px : lx, false);
-  frame[4] = axis(steering ? 0 : modes[0] == 2 && left_touch ? py : ly, true);
+  const bool pad_as_stick = left_touch && pad_uses_stick;
+  // When swapped, the real stick in a stick-like pad mode must not override the pad.
+  frame[3] = axis(!swap_left && pad_as_stick ? left_pad_x : left_stick_x, false);
+  frame[4] = axis(!swap_left && steering ? 0 : !swap_left && pad_as_stick ? left_pad_y : left_stick_y, true);
 
-  const unsigned touch = (left_touch ? 1 : 0) | (right_touch ? 2 : 0);
+  const unsigned touch = (physical_left_touch ? 1 : 0) | (right_touch ? 2 : 0);
   const bool previous_right = previous_touch & 2;
   const bool edge_spin = modes[1] == STEAM_RIGHT_PAD_EDGE_SPIN;
   const bool trackball = modes[1] == 1;
@@ -458,12 +491,13 @@ static void emit_frame(bool right_moved) {
   }
   const unsigned touched = touch & ~previous_touch;
   const uint32_t clicked = (raw & ~previous_pad_buttons) >> 17;
-  const int selection = modes[0] == STEAM_LEFT_PAD_RADIAL && left_touch ? radial_slot(px, py) : -1;
-  if (selection >= 0 && (clicked & 1) && radial_clicks) {
+  const int selection = modes[0] == STEAM_LEFT_PAD_RADIAL && left_touch ? radial_slot(left_pad_x, left_pad_y) : -1;
+  const unsigned radial_click = swap_left ? 22 : 17;
+  if (selection >= 0 && ((raw & ~previous_pad_buttons) & (1U << radial_click)) && radial_clicks) {
     const uint8_t slot = selection;
     xQueueOverwrite(radial_clicks, &slot);
   }
-  const bool at_steering_center = steering && abs((int)px) <= 3500;
+  const bool at_steering_center = steering && !swap_left && abs((int)left_pad_x) <= 3500;
   if (modes[2] && !jingle_playing) {
     for (unsigned pad = 0; pad < 2; ++pad) {
       const unsigned bit = 1U << pad;

@@ -43,11 +43,13 @@ enum {
   STEAM_RIGHT_PAD_MODE_MAX = STEAM_RIGHT_PAD_PRECISION
 };
 bool steam_read_radial_slot(uint8_t *slot);
-enum { STEAM_PAD_TOGGLE_TRACKBALL = 1, STEAM_PAD_CYCLE_LEFT, STEAM_PAD_CYCLE_RIGHT, STEAM_PAD_TRACKBALL_WHILE_HELD };
+enum { STEAM_PAD_TOGGLE_TRACKBALL = 1, STEAM_PAD_CYCLE_LEFT, STEAM_PAD_CYCLE_RIGHT, STEAM_PAD_TRACKBALL_WHILE_HELD, STEAM_PAD_SWAP_LEFT };
 void steam_pad_modes(uint8_t modes[3]);
 void steam_active_pad_modes(uint8_t modes[3]);
 void steam_apply_pad_action(unsigned action);
 void steam_hold_trackball(bool held);
+bool steam_left_swapped(void);
+void steam_set_left_swap(bool swapped);
 esp_err_t steam_set_pad_modes(const uint8_t modes[3]);
 int steam_input_age(void);
 unsigned steam_rumble_gain(void);

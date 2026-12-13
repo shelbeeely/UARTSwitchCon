@@ -269,6 +269,13 @@ plays the current profile’s sequence slots 1–4 by clicking up, right, down,
 or left. Leave the macro trigger blank for a radial-only sequence. Enable
 touch and click feedback for tactile ticks when moving between sectors.
 
+Use **Swap left pad and stick** under **Trackpads** or bind the same action
+under **Macro triggers**. The pad becomes the analog stick, including L3
+with the default mapping. The physical stick takes over the directional
+or radial pad role. If the pad mode already uses the left stick output,
+the physical stick instead acts as a touch D-pad while swapped. Macro triggers still refer to physical controls. The
+swap is active until toggled again or the PiShock restarts.
+
 Touch and click feedback has a per-profile
 strength setting. Switch HD Rumble is translated independently per side
 using the dominant encoded band for each actuator. The strength control

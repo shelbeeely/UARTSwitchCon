@@ -471,6 +471,7 @@ If the console asks, press and hold L + R below.</p>
     <option value="2">Cycle left pad mode</option>
     <option value="3">Cycle right pad mode</option>
     <option value="4">Trackball while held</option>
+    <option value="5">Swap left pad and stick</option>
   </select></label>
   <label hidden>Press type <select id="steam-pad-trigger">
     <option value="0">Tap to switch</option>
@@ -503,7 +504,8 @@ If the console asks, press and hold L + R below.</p>
   <label><input id="steam-pad-invert" type="checkbox"> Invert vertical look</label>
   <button type="submit">Save for this profile</button>
 </form>
-<p id="steam-radial-help" hidden>Click ↑, →, ↓, or ← on the left pad to play macro slots 1–4 for this profile.</p>
+<label><input id="steam-left-swap" type="checkbox" disabled> Swap left pad and stick</label>
+<p id="steam-radial-help" hidden>Click ↑, →, ↓, or ← with the control in the left-pad role to play macro slots 1–4.</p>
 <p id="steam-active-pads"></p>
 <p id="steam-pad-position" role="status"></p>
 <p id="steam-pad-status" role="status"></p>
@@ -1711,6 +1713,23 @@ const trackpadGain = document.querySelector('#steam-pad-gain');
 const trackpadDead = document.querySelector('#steam-pad-dead');
 const trackpadInvert = document.querySelector('#steam-pad-invert');
 const trackpadPosition = document.querySelector('#steam-pad-position');
+const leftSwap = document.querySelector('#steam-left-swap');
+let leftSwapBusy = false;
+let leftSwapSaved = false;
+leftSwap.addEventListener('change', async () => {
+  leftSwapBusy = leftSwap.disabled = true;
+  const requested = leftSwap.checked;
+  try {
+    await manage('/steam', new Uint8Array([28, Number(requested)]));
+    leftSwapSaved = requested;
+  } catch (error) {
+    leftSwap.checked = leftSwapSaved;
+    trackpadStatus.textContent = error.message;
+  } finally {
+    leftSwapBusy = leftSwap.disabled = false;
+    await updateSettings();
+  }
+});
 const trackpadStatus = document.querySelector('#steam-pad-status');
 const cycleForm = document.querySelector('#steam-cycle-form');
 const cycleChord = document.querySelector('#steam-cycle-chord');
@@ -1775,6 +1794,10 @@ cycleForm.addEventListener('submit', async event => {
 });
 
 function showProfileTools(data) {
+  if (!leftSwapBusy && typeof data.steam_left_swapped === 'boolean') {
+    leftSwap.checked = leftSwapSaved = data.steam_left_swapped;
+    leftSwap.disabled = false;
+  }
   if (Array.isArray(data.steam_trackpad)) {
     if (!trackpadDirty) {
       trackpadGain.value = data.steam_trackpad[0];
@@ -1908,7 +1931,7 @@ function validateBackup(backup) {
         (!macro.phases.length && macro.chord) ||
         (!macro.chord && macro.phases.length && (backup.version < 3 || macro.phases.length === 1))) throw new Error('Invalid macro in profile backup.');
     if (backup.version === 3 && macro.phases.length === 1 &&
-        (macro.phases[0] === 4 || ((macro.phases[0] & 127) >= 1 && (macro.phases[0] & 127) <= 3))) continue;
+        ([4, 5, 133].includes(macro.phases[0]) || ((macro.phases[0] & 127) >= 1 && (macro.phases[0] & 127) <= 3))) continue;
     if (macro.phases.length % 5) throw new Error('Invalid macro timing in profile backup.');
     let total = 0;
     for (let i = 0; i < macro.phases.length; i += 5) {
