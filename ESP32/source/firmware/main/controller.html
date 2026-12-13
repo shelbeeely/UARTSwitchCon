@@ -4,7 +4,42 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>UARTSwitchCon Controller</title>
 <style>
-  :root { color-scheme: dark; font: 16px system-ui; background: #141519; color: #efedf4 }
+  :root {
+    color-scheme: dark; font: 16px system-ui; background: var(--bg); color: var(--text);
+    --bg: #141519; --text: #efedf4; --connected: #b4e2bd; --key-fill: #292a34;
+    --line: #575965; --accent: #d7c5ff; --accent-ink: #251840; --panel-line: #383945;
+    --surface: #1e1f27; --stick-line: #666275; --stick-well: #16171e; --stick-rim: #af9ecc;
+    --stick-fill: #424054; --stick-active: #b09be2; --danger: #ffcad2; --field: #24252e;
+  }
+  :root[data-game-theme="san-andreas"] {
+    --bg: #121a15; --text: #f1eddc; --connected: #b8e396; --key-fill: #26372a;
+    --line: #526652; --accent: #cee6a7; --accent-ink: #1e2d17; --panel-line: #3e5543;
+    --surface: #1b2820; --stick-line: #6b815c; --stick-well: #121d16; --stick-rim: #91aa75;
+    --stick-fill: #3e5438; --stick-active: #a0c380; --danger: #ffd1b6; --field: #202e24;
+  }
+  :root[data-game-theme="vice-city"] {
+    --bg: #1a1223; --text: #fff1f5; --connected: #a8eee0; --key-fill: #3a2744;
+    --line: #765977; --accent: #ffafd5; --accent-ink: #382034; --panel-line: #58405e;
+    --surface: #2d2035; --stick-line: #8b6390; --stick-well: #211529; --stick-rim: #c991bd;
+    --stick-fill: #5d3963; --stick-active: #e496c3; --danger: #ffced0; --field: #33253f;
+  }
+  html[data-game-theme] main { accent-color: var(--accent) }
+  html[data-game-theme] .panel { background: var(--surface); border: 1px solid var(--panel-line);
+    border-radius: .9rem; padding: clamp(.7rem, 3vw, 1.25rem) }
+  html[data-game-theme] .panel details + details { border-top: 1px solid var(--panel-line) }
+  :root[data-game-theme="san-andreas"] .board { box-shadow: inset 0 3px 0 var(--accent) }
+  :root[data-game-theme="san-andreas"] .board .left-bank,
+  :root[data-game-theme="san-andreas"] .board .right-bank { border-radius: 1.1rem;
+    background: var(--stick-well); padding-block: .45rem .65rem }
+  :root[data-game-theme="san-andreas"] .board .shoulders button { min-height: 3rem }
+  .controller-options { display: flex; flex-wrap: wrap; gap: 0 1rem; align-items: start }
+  .game-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .35rem 1rem }
+  .game-actions div { display: grid; grid-template-columns: 2.2rem 1fr; align-items: baseline; gap: .5rem }
+  .game-actions dt { font-weight: 700; color: var(--accent) }
+  .game-actions dd { margin: 0 }
+  .nearby-devices { list-style: none; padding: 0; display: grid; gap: .4rem }
+  .nearby-devices button { text-align: left; width: 100%; display: grid; gap: .2rem }
+  .nearby-devices small { font-variant-numeric: tabular-nums }
   * { box-sizing: border-box }
   [hidden] { display: none !important }
   body { margin: 0 }
@@ -14,8 +49,8 @@
   .connection button { min-height: 2.25rem }
   .connection-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .35rem }
   #fullscreen-error { margin: .25rem 0 .65rem; font-size: .875rem }
-  :fullscreen { background: #141519; overflow: auto }
-  .connection [data-state="connected"] { color: #b4e2bd }
+  :fullscreen { background: var(--bg); overflow: auto }
+  .connection [data-state="connected"] { color: var(--connected) }
   .input-monitor { display: grid; gap: .35rem; margin: 0; font-variant-numeric: tabular-nums }
   .input-monitor div { display: flex; justify-content: space-between; gap: .65rem }
   .input-monitor dd { margin: 0; text-align: right; overflow-wrap: anywhere }
@@ -26,15 +61,15 @@
   @media (max-width: 370px) { .views { grid-template-columns: repeat(2, 1fr) !important } }
   .views { display: grid; grid-template-columns: repeat(4, 1fr); gap: .3rem; margin-bottom: .65rem }
   button, select, textarea, input { font: inherit }
-  button { min-height: 2.75rem; font-weight: 650; color: inherit; background: #292a34;
-    border: 1px solid #575965; border-radius: .65rem; padding: .35rem .6rem }
+  button { min-height: 2.75rem; font-weight: 650; color: inherit; background: var(--key-fill);
+    border: 1px solid var(--line); border-radius: .65rem; padding: .35rem .6rem }
   button:disabled { opacity: .56 }
-  button[aria-pressed=true], .primary { background: #d7c5ff; color: #251840; border-color: #d7c5ff }
+  button[aria-pressed=true], .primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent) }
   button[data-face], button[data-dir], button[data-shared], .stick { touch-action: none; user-select: none }
   .board { --key: clamp(34px, 9vw, 59px); gap: .65rem; display: grid;
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     grid-template-areas: "triggers triggers triggers" "left center right"; align-items: start;
-    border-radius: 1.35rem; border: 1px solid #383945; background: #1e1f27; padding: .65rem }
+    border-radius: 1.35rem; border: 1px solid var(--panel-line); background: var(--surface); padding: .65rem }
   .shoulders { grid-area: triggers; display: grid; grid-template-columns: repeat(4, 1fr); gap: .35rem }
   .left-bank, .right-bank { display: grid; justify-items: center; gap: .55rem }
   .left-bank { grid-area: left } .right-bank { grid-area: right }
@@ -46,19 +81,19 @@
   .right { grid-area: 2 / 3 } .down { grid-area: 3 / 2 }
   .face button { border-radius: 50% }
   .stick { width: clamp(76px, 22vw, 132px); aspect-ratio: 1; display: grid; place-items: center;
-    border: 1px solid #666275; border-radius: 50%; background: #16171e; padding: 0 }
-  .stick span { width: 48%; aspect-ratio: 1; border-radius: 50%; border: 1px solid #af9ecc;
-    background: #424054; pointer-events: none;
+    border: 1px solid var(--stick-line); border-radius: 50%; background: var(--stick-well); padding: 0 }
+  .stick span { width: 48%; aspect-ratio: 1; border-radius: 50%; border: 1px solid var(--stick-rim);
+    background: var(--stick-fill); pointer-events: none;
     transform: translate(var(--x, 0),var(--y, 0)) }
-  .stick[data-active=true] span { background: #b09be2 }
+  .stick[data-active=true] span { background: var(--stick-active) }
   .play-footer { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; justify-content: space-between }
   .play-footer p { flex: 1; min-width: 9rem; font-size: .875rem; margin: .45rem 0 }
-  .release { color: #ffcad2 }
+  .release { color: var(--danger) }
   textarea, select, input:not([type=checkbox]) { display: block; width: 100%; margin: .35rem 0 .65rem;
-    border: 1px solid #575965; border-radius: .55rem; background: #24252e; color: inherit; padding: .6rem }
+    border: 1px solid var(--line); border-radius: .55rem; background: var(--field); color: inherit; padding: .6rem }
   textarea { min-height: 5rem }
   label { display: block; margin-top: .65rem }
-  a { color: #d7c5ff }
+  a { color: var(--accent) }
   .row { display: flex; gap: .5rem; flex-wrap: wrap; margin: .65rem 0 }
   .panel { max-width: 34rem; margin-inline: auto }
   details { padding: .5rem 0 }
@@ -124,6 +159,7 @@
   <button type="button" data-view="setup" aria-pressed="false">Setup</button>
 </nav>
 <section id="play" class="view" aria-label="Switch controller">
+<div class="controller-options">
 <label class="layout-label">Layout
   <select id="controller-layout">
     <option value="auto">Auto</option>
@@ -131,6 +167,15 @@
     <option value="horizontal">Horizontal</option>
   </select>
 </label>
+<label class="layout-label" id="play-context-label" hidden>Game context
+  <select id="play-context">
+    <option value="foot">On Foot</option>
+    <option value="vehicle">In Vehicle</option>
+    <option value="bmx">BMX</option>
+    <option value="flight">Flight</option>
+  </select>
+</label>
+</div>
 <div class="board">
 <div class="shoulders">
   <button data-face="64">ZL</button><button data-face="16">L</button>
@@ -161,6 +206,10 @@
   <button data-shared="32">Capture</button><button data-shared="16">Home</button>
 </div>
 </div>
+<details id="play-actions" open hidden>
+<summary>Game controls</summary>
+<dl class="game-actions" id="play-action-list"></dl>
+</details>
 <div class="play-footer">
   <p role="status" id="status">Touch a button to send input.</p>
   <button class="release" id="release">Release all</button>
@@ -269,9 +318,12 @@ If the console asks, press and hold L + R below.</p>
 </div>
 <div class="row">
   <button type="button" id="steam-pair">Pair Steam Controller</button>
+  <button type="button" id="steam-scan">Scan nearby BLE devices</button>
   <button type="button" id="steam-reconnect" disabled>Reconnect now</button>
   <button type="button" id="steam-forget" disabled>Forget Steam Controller</button>
 </div>
+<p id="steam-scan-status" role="status" hidden></p>
+<ul id="steam-scan-list" class="nearby-devices" aria-label="Nearby BLE devices" hidden></ul>
 </details>
 <details open>
 <summary>Connection and input monitor</summary>
@@ -1138,6 +1190,7 @@ const steamLabels = {
   starting: 'Bluetooth is starting…',
   idle: 'Steam Controller disconnected.',
   scanning: 'Looking for Steam Controller…',
+  discovering: 'Scanning for nearby BLE devices…',
   reconnecting: 'Looking for your paired Steam Controller…',
   connecting: 'Connecting over BLE…',
   configuring: 'Configuring Valve gamepad reports…',
@@ -1150,7 +1203,7 @@ function showSteam(state, step) {
   const message = (state === 'configuring' && steamSteps[step]) ||
     steamLabels[state] || 'Steam Controller status unavailable.';
   if (steamStatus.textContent !== message) steamStatus.textContent = message;
-  steamPair.disabled = !['idle', 'error', 'not_found', 'scanning', 'reconnecting'].includes(state);
+  steamPair.disabled = !['idle', 'error', 'not_found', 'scanning', 'discovering', 'reconnecting'].includes(state);
   steamLeft.disabled = steamRight.disabled = state !== 'ready';
 }
 
@@ -1180,7 +1233,7 @@ const steamIssue = document.querySelector('#steam-issue');
 
 function showSteamDiagnostics(data) {
   document.querySelector('#steam-diagnostics').hidden = typeof data.steam_advertisements !== 'number';
-  const stage = {scanning: 1, reconnecting: 1, connecting: 2, configuring: 3, ready: 4};
+  const stage = {scanning: 1, discovering: 1, reconnecting: 1, connecting: 2, configuring: 3, ready: 4};
   steamProgress.value = stage[data.steam] ?? 0;
   const count = data.steam_advertisements ?? 0;
   const signal = data.steam_rssi === 127 || typeof data.steam_rssi !== 'number' ?
@@ -1224,6 +1277,14 @@ let mapAvailable = false;
 
 const gameContext = document.querySelector('#game-context');
 const gameContextLabel = document.querySelector('#game-context-label');
+const playContext = document.querySelector('#play-context');
+const playContextLabel = document.querySelector('#play-context-label');
+const playActions = document.querySelector('#play-actions');
+const playActionList = document.querySelector('#play-action-list');
+const actionControls = [...document.querySelectorAll('#play .board button')].map(button => ({
+  button, key: button.dataset.stick === '0' ? 'LS' : button.dataset.stick === '2' ? 'RS' : button.textContent.trim(),
+  original: button.getAttribute('aria-label')
+}));
 // Switch action labels from the San Andreas control screens for each scheme.
 const sanAndreasActions = {
   classic: {
@@ -1241,14 +1302,46 @@ const sanAndreasActions = {
 };
 function refreshGameLabels() {
   const inSanAndreas = cheatGame.value === 'San Andreas';
-  gameContextLabel.hidden = !inSanAndreas;
-  const labels = inSanAndreas ? sanAndreasActions[gameScheme.value][gameContext.value] : {};
+  gameContextLabel.hidden = playContextLabel.hidden = playActions.hidden = !inSanAndreas;
+  const theme = inSanAndreas ? 'san-andreas' : cheatGame.value === 'Vice City' ? 'vice-city' : '';
+  if (theme) document.documentElement.dataset.gameTheme = theme;
+  else delete document.documentElement.dataset.gameTheme;
+  playContext.value = gameContext.value;
+  const labels = inSanAndreas ? {
+    LS: gameContext.value === 'foot' ? 'Walk / run' : 'Steering',
+    RS: 'Look around', '+': 'Open menu', '−': 'Camera zoom in', '←': 'View stats',
+    ...sanAndreasActions[gameScheme.value][gameContext.value]
+  } : {};
+  actionControls.forEach(({button, key, original}) => {
+    const action = labels[key];
+    if (action) {
+      button.title = action;
+      button.setAttribute('aria-label', `${original || key} · ${action}`);
+    } else {
+      button.removeAttribute('title');
+      if (original) button.setAttribute('aria-label', original);
+      else button.removeAttribute('aria-label');
+    }
+  });
+  playActionList.replaceChildren(...Object.entries(labels).map(([button, action]) => {
+    const item = document.createElement('div');
+    const key = document.createElement('dt');
+    const description = document.createElement('dd');
+    key.textContent = button;
+    description.textContent = action;
+    item.append(key, description);
+    return item;
+  }));
   steamMapFields.forEach(select => [...select.options].forEach((option, index) => {
     const button = switchOutputNames[index];
     option.textContent = labels[button] ? `${button} · ${labels[button]}` : button;
   }));
 }
 gameContext.addEventListener('change', refreshGameLabels);
+playContext.addEventListener('change', () => {
+  gameContext.value = playContext.value;
+  refreshGameLabels();
+});
 gameSchemeLabel.hidden = cheatGame.value !== 'San Andreas';
 refreshGameLabels();
 
@@ -1739,6 +1832,83 @@ document.querySelector('#steam-macro-preview').addEventListener('click', async (
   }
 });
 
+const nearbyButton = document.querySelector('#steam-scan');
+const nearbyStatus = document.querySelector('#steam-scan-status');
+const nearbyList = document.querySelector('#steam-scan-list');
+let nearbyActive = false;
+let nearbyFetching = false;
+let nearbyFingerprint = '';
+const nearbyDecoder = new TextDecoder();
+
+async function updateNearbyDevices(state) {
+  nearbyButton.disabled = state === 'ready' || state === 'connecting' || state === 'configuring' ||
+    state === 'discovering' || nearbyFetching;
+  if (!nearbyActive || nearbyFetching || document.querySelector('#steam').hidden) return;
+  nearbyFetching = true;
+  try {
+    const response = await fetch('/steam', {method: 'POST', body: new Uint8Array([25]),
+      headers: {'X-UARTSwitchCon': '1'}, cache: 'no-store', signal: AbortSignal.timeout(3000)});
+    if (!response.ok) throw new Error(await response.text());
+    const data = new Uint8Array(await response.arrayBuffer());
+    if (data.length % 32 || data.length > 24 * 32) throw new Error('Invalid BLE scan response.');
+    const devices = [];
+    for (let i = 0; i < data.length; i += 32) {
+      const address = Array.from(data.slice(i, i + 6), byte =>
+        byte.toString(16).padStart(2, '0').toUpperCase()).join(':');
+      const rssi = (data[i + 6] << 24) >> 24;
+      const name = nearbyDecoder.decode(data.slice(i + 7, i + 32)).split('\0')[0].trim();
+      devices.push({address, rssi, name});
+    }
+    devices.sort((left, right) => right.rssi - left.rssi || left.address.localeCompare(right.address));
+    nearbyStatus.textContent = state === 'discovering' ?
+      `Scanning · ${devices.length} nearby devices` :
+      devices.length ? `${devices.length} nearby devices · Select your controller by name or address.` :
+        'No devices found. Put the Steam Controller in BLE pairing mode and scan again.';
+    const fingerprint = JSON.stringify(devices);
+    if (fingerprint !== nearbyFingerprint) {
+      nearbyFingerprint = fingerprint;
+      nearbyList.replaceChildren(...devices.map(device => {
+        const row = document.createElement('li');
+        const button = document.createElement('button');
+        const name = document.createElement('strong');
+        const detail = document.createElement('small');
+        button.type = 'button';
+        name.textContent = device.name || 'Unnamed BLE device';
+        detail.textContent = `${device.address} · ${device.rssi} dBm`;
+        button.append(name, detail);
+        button.addEventListener('click', () => {
+          document.querySelector('#steam-address').value = device.address;
+          nearbyActive = false;
+          steamCommand(0);
+        });
+        row.append(button);
+        return row;
+      }));
+    }
+    if (state !== 'discovering') nearbyActive = false;
+  } catch (error) {
+    nearbyStatus.textContent = error.message;
+    nearbyActive = false;
+  } finally {
+    nearbyFetching = false;
+  }
+}
+nearbyButton.addEventListener('click', async () => {
+  nearbyButton.disabled = true;
+  nearbyStatus.hidden = nearbyList.hidden = false;
+  nearbyStatus.textContent = 'Starting BLE scan…';
+  nearbyList.replaceChildren();
+  nearbyFingerprint = '';
+  try {
+    await manage('/steam', new Uint8Array([24]));
+    nearbyActive = true;
+    await updateNearbyDevices('discovering');
+  } catch (error) {
+    nearbyButton.disabled = false;
+    nearbyStatus.textContent = error.message;
+  }
+});
+
 async function steamCommand(command) {
   try {
     const body = [command];
@@ -1881,6 +2051,7 @@ async function updateSettings() {
     const data = await response.json();
     showSteam(data.steam, data.steam_step);
     showSteamDiagnostics(data);
+    void updateNearbyDevices(data.steam);
     if (!changingProfile && Number.isInteger(data.steam_profile) && data.steam_profile !== deviceProfile) {
       deviceProfile = data.steam_profile;
       resetProfileEditors();

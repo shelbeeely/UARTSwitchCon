@@ -531,6 +531,14 @@ static esp_err_t steam_control(httpd_req_t *req) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Steam Controller payload");
   }
   xSemaphoreTake(profile_lock, portMAX_DELAY);
+  if (command == 25) {
+    xSemaphoreGive(profile_lock);
+    steam_scan_device_t devices[STEAM_SCAN_LIMIT];
+    const size_t count = steam_scan_results(devices);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_type(req, "application/octet-stream");
+    return httpd_resp_send(req, (const char *)devices, count * sizeof(*devices));
+  }
   if (command == 17) {
     const esp_err_t exported = export_profile(req);
     xSemaphoreGive(profile_lock);
@@ -564,6 +572,7 @@ static esp_err_t steam_control(httpd_req_t *req) {
       break;
     case 22: result = steam_set_pad_modes(body + 1); break;
     case 23: result = steam_set_rumble_gain(body[1]); break;
+    case 24: result = steam_scan_nearby(); break;
     default: result = ESP_ERR_INVALID_ARG; break;
   }
   xSemaphoreGive(profile_lock);

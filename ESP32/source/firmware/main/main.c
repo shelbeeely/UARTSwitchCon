@@ -949,7 +949,7 @@ static void startBlink(void *unused) {
   while (1) {
     const char *steam = steam_status();
     bool on = connected || !strcmp(steam, "ready");
-    if (!strcmp(steam, "scanning") || !strcmp(steam, "reconnecting")) on = tick % 10 < 3;
+    if (!strcmp(steam, "scanning") || !strcmp(steam, "reconnecting") || !strcmp(steam, "discovering")) on = tick % 10 < 3;
     else if (!strcmp(steam, "connecting") || !strcmp(steam, "configuring")) on = tick % 2 == 0;
     else if (!on) on = tick % 16 == 0 || tick % 16 == 3;
     gpio_set_level(LED_GPIO, on);

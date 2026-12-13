@@ -260,3 +260,11 @@ and decays back to center. Touch and click feedback has a per-profile
 strength setting. Switch HD Rumble is translated independently per side
 using the dominant encoded band for each actuator. The strength control
 limits pulse duration on the Steam Controller.
+
+Use **Steam Controller → Scan nearby BLE devices** to see advertised
+names, addresses, and signal strength. Select your controller to use its
+address for the pairing scan.
+
+The local controller interface follows the selected game's theme across
+all tabs. San Andreas additionally shows a controller action reference
+for the selected Classic or Modern scheme and game context.

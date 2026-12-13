@@ -79,7 +79,10 @@ static bool manual_target, extend_manual_scan;
 static esp_bd_addr_t manual_peer;
 static volatile bool reconnect_scan;
 static QueueHandle_t paired_peers;
-static esp_err_t start_scan(bool reconnect, const uint8_t *address);
+static volatile bool browse_scan;
+static size_t scan_count;
+static steam_scan_device_t scan_devices[STEAM_SCAN_LIMIT];
+static esp_err_t start_scan(bool reconnect, const uint8_t *address, bool browse);
 static QueueHandle_t frames;
 static uint8_t segments[8 * 18], next_segment;
 static volatile uint32_t buttons;
@@ -398,6 +401,7 @@ static esp_err_t feature(uint8_t *packet, size_t length) {
   uint8_t report[19] = {0xc0};
   if (length > sizeof(report) - 1) return ESP_ERR_INVALID_SIZE;
   memcpy(report + 1, packet, length);
+  if (length >= 3 && packet[0] == 0x8f && packet[2] < 2) report[3] ^= 1;
   return esp_ble_gattc_write_char(client, connection, feature_handle,
       sizeof(report), report, ESP_GATT_WRITE_TYPE_RSP, ESP_GATT_AUTH_REQ_NO_MITM);
 }
@@ -675,7 +679,7 @@ static void reconnect_task(void *unused) {
           (!load_peer(persisted) || memcmp(paired, persisted, sizeof(paired)))) save_peer(paired);
       xSemaphoreGive(peer_lock);
     } else if (!reconnect_paused) {
-      start_scan(true, NULL);
+      start_scan(true, NULL, false);
     }
   }
 }
@@ -689,7 +693,7 @@ void steam_pause_reconnect(bool paused) {
 
 esp_err_t steam_reconnect_now(void) {
   if (state == READY || (state == SCANNING && reconnect_scan)) return ESP_OK;
-  return start_scan(true, NULL);
+  return start_scan(true, NULL, false);
 }
 
 esp_err_t steam_forget_peer(void) {
@@ -841,6 +845,38 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
   }
 }
 
+// Called with scan_lock held. Keep the strongest entries when the list fills.
+static void remember_advertisement(const uint8_t *address, int rssi,
+                                   const uint8_t *name, size_t length) {
+  size_t index = scan_count;
+  size_t weakest = 0;
+  for (size_t i = 0; i < scan_count; ++i) {
+    if (!memcmp(scan_devices[i].address, address, 6)) {
+      index = i;
+      break;
+    }
+    if (scan_devices[i].rssi < scan_devices[weakest].rssi) weakest = i;
+  }
+  if (index == scan_count) {
+    if (scan_count == STEAM_SCAN_LIMIT) {
+      if (rssi <= scan_devices[weakest].rssi) return;
+      index = weakest;
+    } else {
+      ++scan_count;
+    }
+    memset(&scan_devices[index], 0, sizeof(scan_devices[index]));
+    memcpy(scan_devices[index].address, address, 6);
+  }
+  steam_scan_device_t *device = &scan_devices[index];
+  if (rssi >= -127 && rssi <= 20) device->rssi = rssi;
+  else device->rssi = -127;
+  if (name && length) {
+    if (length >= sizeof(device->name)) length = sizeof(device->name) - 1;
+    memcpy(device->name, name, length);
+    device->name[length] = 0;
+  }
+}
+
 static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) {
   switch (event) {
     case ESP_GAP_BLE_SCAN_PARAM_SET_COMPLETE_EVT:
@@ -857,8 +893,8 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
         const bool extend = extend_manual_scan;
         extend_manual_scan = false;
         if (!extend) {
-          if (!reconnect_scan) last_issue = advertisements ? "no_match" : "no_advertisements";
-          state = reconnect_scan ? IDLE : NOT_FOUND;
+          if (!reconnect_scan && !browse_scan) last_issue = advertisements ? "no_match" : "no_advertisements";
+          state = reconnect_scan || browse_scan ? IDLE : NOT_FOUND;
         }
         portEXIT_CRITICAL(&scan_lock);
         if (extend && esp_ble_gap_start_scanning(20) != ESP_OK) steam_error("scan_start");
@@ -876,6 +912,11 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
            (length == 16 && !memcmp(name, "Steam Controller", 16)));
       portENTER_CRITICAL(&scan_lock);
       ++advertisements;
+      if (browse_scan) {
+        remember_advertisement(param->scan_rst.bda, param->scan_rst.rssi, name, name ? length : 0);
+        portEXIT_CRITICAL(&scan_lock);
+        break;
+      }
       const uint8_t *target = reconnect_scan ? remembered_peer : (manual_target ? manual_peer : NULL);
       const bool match = target ? !memcmp(target, param->scan_rst.bda, sizeof(esp_bd_addr_t)) : steam_name;
       if (match) {
@@ -946,9 +987,11 @@ void steam_init(void) {
   if (esp_ble_gattc_app_register(0) != ESP_OK) steam_error("client_registration");
 }
 
-static esp_err_t start_scan(bool reconnect, const uint8_t *address) {
+static esp_err_t start_scan(bool reconnect, const uint8_t *address, bool browse) {
   portENTER_CRITICAL(&scan_lock);
   if (!reconnect && state == SCANNING) {
+    if (browse) scan_count = 0;
+    browse_scan = browse;
     // Apply the new target immediately, with a full pairing window after this scan.
     manual_target = address != NULL;
     if (address) memcpy(manual_peer, address, sizeof(manual_peer));
@@ -965,6 +1008,8 @@ static esp_err_t start_scan(bool reconnect, const uint8_t *address) {
     return ESP_ERR_INVALID_STATE;
   }
   reconnect_scan = reconnect;
+  browse_scan = browse;
+  if (browse) scan_count = 0;
   manual_target = address != NULL;
   if (address) memcpy(manual_peer, address, sizeof(manual_peer));
   extend_manual_scan = false;
@@ -987,12 +1032,25 @@ static esp_err_t start_scan(bool reconnect, const uint8_t *address) {
 }
 
 esp_err_t steam_pair(const uint8_t *address) {
-  return start_scan(false, address);
+  return start_scan(false, address, false);
+}
+
+esp_err_t steam_scan_nearby(void) {
+  return start_scan(false, NULL, true);
+}
+
+size_t steam_scan_results(steam_scan_device_t devices[STEAM_SCAN_LIMIT]) {
+  portENTER_CRITICAL(&scan_lock);
+  const size_t count = scan_count;
+  memcpy(devices, scan_devices, count * sizeof(*devices));
+  portEXIT_CRITICAL(&scan_lock);
+  return count;
 }
 
 const char *steam_status(void) {
   static const char *const names[] = {"starting","idle","scanning","connecting","configuring","ready","error","not_found"};
   const steam_state_t current = state;
+  if (current == SCANNING && browse_scan) return "discovering";
   return current == SCANNING && reconnect_scan ? "reconnecting" : names[current];
 }
 

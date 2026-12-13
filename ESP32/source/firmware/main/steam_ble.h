@@ -18,6 +18,15 @@ void steam_trackpad_status(uint8_t settings[3], unsigned *position);
 esp_err_t steam_set_trackpad(const uint8_t settings[3]);
 esp_err_t steam_select_profile(unsigned profile);
 
+#define STEAM_SCAN_LIMIT 24
+typedef struct {
+  uint8_t address[6];
+  int8_t rssi;
+  char name[25];
+} steam_scan_device_t;
+esp_err_t steam_scan_nearby(void);
+size_t steam_scan_results(steam_scan_device_t devices[STEAM_SCAN_LIMIT]);
+
 void steam_init(void);
 bool steam_has_peer(void);
 bool steam_reconnect_paused(void);

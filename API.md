@@ -116,3 +116,9 @@ saves left pad mode (click D-pad, touch D-pad, left stick), right pad mode
 Command 23 saves the global Switch rumble strength (0–100). Version 2
 profile backups insert the three pad mode bytes after the trackpad tuning.
 Version 1 backups remain importable.
+
+Steam command 24 starts a nearby BLE discovery scan. Discovery does not
+connect to devices. Command 25 returns the most recent scan entries as
+32-byte records. Each record contains six address bytes in displayed
+order, one signed RSSI byte, and a 25-byte null-terminated name field.
+The list is limited to 24 unique addresses.
