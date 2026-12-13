@@ -272,5 +272,6 @@ for the selected Classic or Modern scheme and game context.
 Entering an address and pressing **Pair Steam Controller** saves it as the
 automatic reconnect target, even when the first connection has yet to succeed.
 A recent result from **Scan nearby BLE devices** can be used directly, including
-its advertised address type. If the controller starts advertising under a new
-address, select the new result or enter it to replace the saved target.
+its advertised address type. If the saved address is absent and a single Steam Controller name appears, the
+PiShock attempts that address and saves it only after Valve gamepad setup.
+Select yours from the scan list if several Steam Controllers are discoverable.

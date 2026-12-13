@@ -92,6 +92,10 @@ typedef struct {
 static scan_link_t scan_links[STEAM_SCAN_LIMIT];
 static esp_ble_addr_type_t opening_type;
 static bool open_after_scan;
+static esp_bd_addr_t fallback_peer;
+static esp_ble_addr_type_t fallback_type;
+static int fallback_rssi;
+static bool fallback_seen, fallback_ambiguous;
 static esp_err_t start_scan(bool reconnect, const uint8_t *address, bool browse);
 static QueueHandle_t frames;
 static uint8_t segments[8 * 18], next_segment;
@@ -890,6 +894,11 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
   }
 }
 
+static bool is_steam_name(const uint8_t *name, size_t length) {
+  return name && ((length == 15 && !memcmp(name, "SteamController", 15)) ||
+                  (length == 16 && !memcmp(name, "Steam Controller", 16)));
+}
+
 // Called with scan_lock held. Keep the strongest entries when the list fills.
 static void remember_advertisement(const uint8_t *address, int rssi,
                                    const uint8_t *name, size_t length, esp_ble_addr_type_t address_type,
@@ -915,9 +924,7 @@ static void remember_advertisement(const uint8_t *address, int rssi,
     memcpy(scan_devices[index].address, address, 6);
   }
   steam_scan_device_t *device = &scan_devices[index];
-  const bool named_controller = name &&
-      ((length == 15 && !memcmp(name, "SteamController", 15)) ||
-       (length == 16 && !memcmp(name, "Steam Controller", 16)));
+  const bool named_controller = is_steam_name(name, length);
   if (event_type != ESP_BLE_EVT_SCAN_RSP || named_controller) {
     scan_links[index] = (scan_link_t){
       .type = address_type,
@@ -963,13 +970,22 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
           break;
         }
         const bool extend = extend_manual_scan;
+        const bool use_fallback = reconnect_scan && fallback_seen && !fallback_ambiguous;
         extend_manual_scan = false;
-        if (!extend) {
+        if (use_fallback) {
+          memcpy(peer, fallback_peer, sizeof(peer));
+          opening_type = fallback_type;
+          match_rssi = fallback_rssi;
+          last_issue = "";
+          state = CONNECTING;
+        } else if (!extend) {
+          if (reconnect_scan && fallback_ambiguous) last_issue = "multiple_steam";
           if (!reconnect_scan && !browse_scan) last_issue = advertisements ? "no_match" : "no_advertisements";
           state = reconnect_scan || browse_scan ? IDLE : NOT_FOUND;
         }
         portEXIT_CRITICAL(&scan_lock);
-        if (extend && esp_ble_gap_start_scanning(20) != ESP_OK) steam_error("scan_start");
+        if (use_fallback) open_peer();
+        else if (extend && esp_ble_gap_start_scanning(20) != ESP_OK) steam_error("scan_start");
         break;
       }
       if (state != SCANNING || param->scan_rst.search_evt != ESP_GAP_SEARCH_INQ_RES_EVT) break;
@@ -979,9 +995,7 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
       if (!name) {
         name = esp_ble_resolve_adv_data(param->scan_rst.ble_adv, ESP_BLE_AD_TYPE_NAME_SHORT, &length);
       }
-      const bool steam_name = name &&
-          ((length == 15 && !memcmp(name, "SteamController", 15)) ||
-           (length == 16 && !memcmp(name, "Steam Controller", 16)));
+      const bool steam_name = is_steam_name(name, name ? length : 0);
       const TickType_t now = xTaskGetTickCount();
       portENTER_CRITICAL(&scan_lock);
       if (state != SCANNING) {
@@ -997,6 +1011,16 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
       }
       const uint8_t *target = reconnect_scan ? remembered_peer : (manual_target ? manual_peer : NULL);
       const bool match = target ? !memcmp(target, param->scan_rst.bda, sizeof(esp_bd_addr_t)) : steam_name;
+      if (!match && reconnect_scan && steam_name) {
+        if (fallback_seen && memcmp(fallback_peer, param->scan_rst.bda, sizeof(fallback_peer))) {
+          fallback_ambiguous = true;
+        } else {
+          fallback_seen = true;
+          memcpy(fallback_peer, param->scan_rst.bda, sizeof(fallback_peer));
+          fallback_type = param->scan_rst.ble_addr_type;
+          fallback_rssi = param->scan_rst.rssi;
+        }
+      }
       if (match) {
         match_rssi = param->scan_rst.rssi;
         memcpy(peer, param->scan_rst.bda, sizeof(peer));
@@ -1101,6 +1125,7 @@ static esp_err_t start_scan(bool reconnect, const uint8_t *address, bool browse)
     return ESP_ERR_INVALID_STATE;
   }
   reconnect_scan = reconnect;
+  fallback_seen = fallback_ambiguous = false;
   browse_scan = browse;
   if (browse) scan_count = 0;
   manual_target = address != NULL;
