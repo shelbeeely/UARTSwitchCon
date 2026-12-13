@@ -18,7 +18,26 @@ void steam_trackpad_status(uint8_t settings[3], unsigned *position);
 esp_err_t steam_set_trackpad(const uint8_t settings[3]);
 esp_err_t steam_select_profile(unsigned profile);
 
+#define STEAM_SCAN_LIMIT 24
+typedef struct {
+  uint8_t address[6];
+  int8_t rssi;
+  char name[25];
+} steam_scan_device_t;
+esp_err_t steam_scan_nearby(void);
+size_t steam_scan_results(steam_scan_device_t devices[STEAM_SCAN_LIMIT]);
+
 void steam_init(void);
+bool steam_has_peer(void);
+bool steam_reconnect_paused(void);
+void steam_pause_reconnect(bool paused);
+esp_err_t steam_reconnect_now(void);
+esp_err_t steam_forget_peer(void);
+void steam_pad_modes(uint8_t modes[3]);
+esp_err_t steam_set_pad_modes(const uint8_t modes[3]);
+int steam_input_age(void);
+unsigned steam_rumble_gain(void);
+esp_err_t steam_set_rumble_gain(unsigned gain);
 esp_err_t steam_set_map(const uint8_t *map);
 uint32_t steam_map_status(uint8_t map[STEAM_MAP_SIZE]);
 bool steam_jingle_autoplay(void);

@@ -108,3 +108,17 @@ profile as a binary response: version byte 1, 20 map bytes, three trackpad
 bytes, then four records with a two-byte little-endian phase size, a
 three-byte chord, and phase data. Command 18 takes a target profile byte
 followed by the same export data. Restoring or copying activates the target.
+
+Steam commands 19 and 20 forget or reconnect the remembered BLE controller.
+Command 21 takes 0 (resume) or 1 (pause background reconnect). Command 22
+saves left pad mode (click D-pad, touch D-pad, left stick), right pad mode
+(right stick, trackball, touch D-pad), and touch/click strength (0–100).
+Command 23 saves the global Switch rumble strength (0–100). Version 2
+profile backups insert the three pad mode bytes after the trackpad tuning.
+Version 1 backups remain importable.
+
+Steam command 24 starts a nearby BLE discovery scan. Discovery does not
+connect to devices. Command 25 returns the most recent scan entries as
+32-byte records. Each record contains six address bytes in displayed
+order, one signed RSSI byte, and a 25-byte null-terminated name field.
+The list is limited to 24 unique addresses.

@@ -6,11 +6,26 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
+#include <math.h>
 #include "nvs.h"
 
 typedef enum { STARTING, IDLE, SCANNING, CONNECTING, CONFIGURING, READY, ERROR, NOT_FOUND } steam_state_t;
 static volatile steam_state_t state;
 static volatile bool forward_rumble;
+static volatile bool reconnect_paused;
+static SemaphoreHandle_t peer_lock;
+static volatile uint8_t rumble_gain = 70;
+static volatile TickType_t last_input_at;
+static volatile bool input_seen;
+static uint8_t pad_modes[3]; // left mode, right mode, touch/click feedback strength
+static int16_t previous_rx, previous_ry;
+static int velocity_x, velocity_y;
+static unsigned previous_touch;
+static uint32_t previous_pad_buttons;
+static TickType_t next_pad_feedback;
+static esp_err_t pulse_pad(unsigned pad, unsigned hz, unsigned duration);
+
 static const char *volatile setup_step = "idle";
 static const char *volatile last_issue = "";
 static volatile unsigned advertisements;
@@ -64,7 +79,10 @@ static bool manual_target, extend_manual_scan;
 static esp_bd_addr_t manual_peer;
 static volatile bool reconnect_scan;
 static QueueHandle_t paired_peers;
-static esp_err_t start_scan(bool reconnect, const uint8_t *address);
+static volatile bool browse_scan;
+static size_t scan_count;
+static steam_scan_device_t scan_devices[STEAM_SCAN_LIMIT];
+static esp_err_t start_scan(bool reconnect, const uint8_t *address, bool browse);
 static QueueHandle_t frames;
 static uint8_t segments[8 * 18], next_segment;
 static volatile uint32_t buttons;
@@ -141,6 +159,7 @@ static void load_map(unsigned profile) {
   uint8_t map[STEAM_MAP_SIZE];
   memcpy(map, default_map, sizeof(map));
   uint8_t settings[3] = {100, 5, 0};
+  uint8_t modes[3] = {0, 0, 0};
   nvs_handle handle;
   const char key[] = {'m', '0' + profile, 0};
   if (nvs_open("steam_chime", NVS_READONLY, &handle) == ESP_OK) {
@@ -152,13 +171,46 @@ static void load_map(unsigned profile) {
     size = 3;
     if (nvs_get_blob(handle, tune_key, saved, &size) == ESP_OK &&
         size == 3 && valid_trackpad(saved)) memcpy(settings, saved, 3);
+    const char mode_key[] = {'p', '0' + profile, 0};
+    size = 3;
+    if (nvs_get_blob(handle, mode_key, saved, &size) == ESP_OK && size == 3 &&
+        saved[0] <= 2 && saved[1] <= 2 && saved[2] <= 100) memcpy(modes, saved, 3);
     nvs_close(handle);
   }
   portENTER_CRITICAL(&map_lock);
   memcpy(button_map, map, sizeof(button_map));
   memcpy(trackpad_settings, settings, 3);
+  memcpy(pad_modes, modes, 3);
   trackpad_position = 0x8080;
   portEXIT_CRITICAL(&map_lock);
+}
+
+void steam_pad_modes(uint8_t modes[3]) {
+  portENTER_CRITICAL(&map_lock);
+  memcpy(modes, pad_modes, 3);
+  portEXIT_CRITICAL(&map_lock);
+}
+
+esp_err_t steam_set_pad_modes(const uint8_t modes[3]) {
+  if (modes[0] > 2 || modes[1] > 2 || modes[2] > 100) return ESP_ERR_INVALID_ARG;
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
+  if (result != ESP_OK) return result;
+  const char key[] = {'p', '0' + active_profile, 0};
+  result = nvs_set_blob(handle, key, modes, 3);
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  if (result == ESP_OK) {
+    portENTER_CRITICAL(&map_lock);
+    memcpy(pad_modes, modes, 3);
+    portEXIT_CRITICAL(&map_lock);
+  }
+  return result;
+}
+
+int steam_input_age(void) {
+  if (!input_seen) return -1;
+  return (int)((xTaskGetTickCount() - last_input_at) * portTICK_PERIOD_MS);
 }
 
 esp_err_t steam_select_profile(unsigned profile) {
@@ -218,7 +270,7 @@ static uint8_t trackpad_axis(int16_t value, unsigned gain, unsigned dead_zone, b
   return output < 0 ? 0 : output > 255 ? 255 : output;
 }
 
-static void emit_frame(void) {
+static void emit_frame(bool right_moved) {
   uint8_t map[STEAM_MAP_SIZE];
   const uint32_t pressed = steam_map_status(map);
   uint32_t mapped = 0;
@@ -231,21 +283,61 @@ static void emit_frame(void) {
   frame[0] = (mapped >> 9) & 0x3f;
   int x = !!(mapped & (1U << 17)) - !!(mapped & (1U << 18));
   int y = !!(mapped & (1U << 16)) - !!(mapped & (1U << 15));
-  if (!(mapped & (15U << 15)) && (mapped & (1U << 19))) {
-    x = (px > 9000) - (px < -9000);
-    y = (py < -9000) - (py > 9000);
+  uint8_t modes[3];
+  steam_pad_modes(modes);
+  const uint32_t raw = buttons;
+  const bool left_touch = raw & 0x80000;
+  const bool right_touch = raw & 0x100000;
+  if (!(mapped & (15U << 15))) {
+    if ((modes[0] == 0 && (mapped & (1U << 19))) || (modes[0] == 1 && left_touch)) {
+      x = (px > 9000) - (px < -9000);
+      y = (py < -9000) - (py > 9000);
+    } else if (modes[1] == 2 && right_touch) {
+      x = (rx > 9000) - (rx < -9000);
+      y = (ry < -9000) - (ry > 9000);
+    }
   }
   static const uint8_t hats[3][3] = {{7,0,1},{6,8,2},{5,4,3}};
   frame[2] = hats[y + 1][x + 1];
-  frame[3] = axis(lx, false);
-  frame[4] = axis(ly, true);
-  if (buttons & 0x100000) {
+  frame[3] = axis(modes[0] == 2 && left_touch ? px : lx, false);
+  frame[4] = axis(modes[0] == 2 && left_touch ? py : ly, true);
+
+  const unsigned touch = (left_touch ? 1 : 0) | (right_touch ? 2 : 0);
+  const bool previous_right = previous_touch & 2;
+  if (modes[1] == 1) {
+    velocity_x = velocity_x * 3 / 4;
+    velocity_y = velocity_y * 3 / 4;
+    if (right_touch && !previous_right) velocity_x = velocity_y = 0;
+    if (right_touch && previous_right && right_moved) {
+      velocity_x += ((int)rx - previous_rx) / 2;
+      velocity_y += ((int)ry - previous_ry) / 2;
+    }
+  } else {
+    velocity_x = velocity_y = 0;
+  }
+  previous_rx = rx;
+  previous_ry = ry;
+  if ((modes[1] == 0 && right_touch) || modes[1] == 1) {
     uint8_t settings[3];
     unsigned unused;
     steam_trackpad_status(settings, &unused);
-    frame[5] = trackpad_axis(rx, settings[0], settings[1], false);
-    frame[6] = trackpad_axis(ry, settings[0], settings[1], !settings[2]);
+    const int vx = velocity_x > 32767 ? 32767 : velocity_x < -32767 ? -32767 : velocity_x;
+    const int vy = velocity_y > 32767 ? 32767 : velocity_y < -32767 ? -32767 : velocity_y;
+    frame[5] = trackpad_axis(modes[1] == 1 ? vx : rx, settings[0], settings[1], false);
+    frame[6] = trackpad_axis(modes[1] == 1 ? vy : ry, settings[0], settings[1], !settings[2]);
   }
+  const unsigned touched = touch & ~previous_touch;
+  const uint32_t clicked = (raw & ~previous_pad_buttons) >> 17;
+  const TickType_t now = xTaskGetTickCount();
+  if (modes[2] && !jingle_playing && (TickType_t)(now - next_pad_feedback) >= pdMS_TO_TICKS(45)) {
+    for (unsigned pad = 0; pad < 2; ++pad) {
+      if (clicked & (1U << pad)) pulse_pad(pad, 270, 8 + modes[2] / 4);
+      else if (touched & (1U << pad)) pulse_pad(pad, 410, 4 + modes[2] / 8);
+    }
+    if ((touched | clicked) & 3) next_pad_feedback = now;
+  }
+  previous_touch = touch;
+  previous_pad_buttons = raw;
   trackpad_position = frame[5] | ((uint16_t)frame[6] << 8);
   xQueueOverwrite(frames, frame);
 }
@@ -279,7 +371,9 @@ static void parse_state(const uint8_t *data, size_t length) {
     }
     offset += sizes[i];
   }
-  emit_frame();
+  last_input_at = xTaskGetTickCount();
+  input_seen = true;
+  emit_frame((flags & 0x200) != 0);
 }
 
 static void notification(const uint8_t *data, size_t length) {
@@ -307,6 +401,7 @@ static esp_err_t feature(uint8_t *packet, size_t length) {
   uint8_t report[19] = {0xc0};
   if (length > sizeof(report) - 1) return ESP_ERR_INVALID_SIZE;
   memcpy(report + 1, packet, length);
+  if (length >= 3 && packet[0] == 0x8f && packet[2] < 2) report[3] ^= 1;
   return esp_ble_gattc_write_char(client, connection, feature_handle,
       sizeof(report), report, ESP_GATT_WRITE_TYPE_RSP, ESP_GATT_AUTH_REQ_NO_MITM);
 }
@@ -479,24 +574,54 @@ bool steam_rumble_enabled(void) {
   return forward_rumble;
 }
 
-static bool active_rumble(const uint8_t *channel) {
-  // The canonical neutral packet is 00 01 40 40. Ignore empty fields too.
-  return memcmp(channel, "\0\1\x40\x40", 4) && memcmp(channel, "\0\0\0\0", 4);
+static esp_err_t pulse_pad(unsigned pad, unsigned hz, unsigned duration) {
+  const unsigned period = 500000 / hz;
+  const unsigned cycles = (hz * duration + 999) / 1000;
+  uint8_t command[] = {0x8f, 8, pad, period, period >> 8, period, period >> 8,
+                       cycles, cycles >> 8, 0};
+  return feature(command, sizeof(command));
+}
+
+unsigned steam_rumble_gain(void) { return rumble_gain; }
+
+esp_err_t steam_set_rumble_gain(unsigned gain) {
+  if (gain > 100) return ESP_ERR_INVALID_ARG;
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
+  if (result != ESP_OK) return result;
+  result = nvs_set_u8(handle, "rumble_gain", gain);
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  if (result == ESP_OK) rumble_gain = gain;
+  return result;
+}
+
+// Nintendo encodes two logarithmic frequency/amplitude bands per side.
+static void play_hd_channel(unsigned pad, const uint8_t *data, unsigned gain) {
+  if (!(data[0] | data[1] | data[2] | data[3])) return;
+  const unsigned high_amplitude = data[1] >> 1;
+  const unsigned low_amplitude = data[3] >= 0x40 ?
+      (data[3] - 0x40) * 2 + (data[2] >> 7) : 0;
+  const bool high = high_amplitude >= low_amplitude;
+  const unsigned amplitude = high ? high_amplitude : low_amplitude > 127 ? 127 : low_amplitude;
+  if (!amplitude) return;
+  const unsigned index = high ? 96 + (((data[1] & 1) << 8) | data[0]) / 4 :
+      64 + (data[2] & 127);
+  unsigned hz = (unsigned)(10.0f * exp2f(index / 32.0f));
+  if (hz < 80) hz = 80;
+  if (hz > 650) hz = 650;
+  const unsigned duration = 55 * amplitude * gain / (127 * 100);
+  if (duration >= 3) pulse_pad(pad, hz, duration);
 }
 
 void steam_switch_rumble(const uint8_t *data, size_t size) {
   static TickType_t last;
-  static unsigned next_pad;
-  if (!forward_rumble || size < 9 || state != READY) return;
-  const bool left = active_rumble(data + 1);
-  const bool right = active_rumble(data + 5);
+  if (!forward_rumble || size < 9 || state != READY || jingle_playing || !rumble_gain) return;
   const TickType_t now = xTaskGetTickCount();
-  if ((!left && !right) || now - last < pdMS_TO_TICKS(90)) return;
-  const unsigned pad = left && right ? next_pad : (right ? 1 : 0);
-  if (steam_pulse(pad) == ESP_OK) {
-    last = now;
-    next_pad = pad ^ 1;
-  }
+  if (now - last < pdMS_TO_TICKS(60)) return;
+  last = now;
+  play_hd_channel(0, data + 1, rumble_gain);
+  play_hd_channel(1, data + 5, rumble_gain);
 }
 
 static void reset_link(steam_state_t next) {
@@ -504,6 +629,10 @@ static void reset_link(steam_state_t next) {
   ++link_generation;
   input_handle = feature_handle = service_start = service_end = 0;
   buttons = 0;
+  input_seen = false;
+  previous_touch = 0;
+  previous_pad_buttons = 0;
+  velocity_x = velocity_y = 0;
   lx = ly = px = py = rx = ry = 0;
   next_segment = 0;
   trackpad_position = 0x8080;
@@ -541,18 +670,71 @@ static bool save_peer(const esp_bd_addr_t address) {
 
 static void reconnect_task(void *unused) {
   (void)unused;
-  esp_bd_addr_t persisted, paired;
-  bool have_persisted = load_peer(persisted);
+  esp_bd_addr_t paired;
   for (;;) {
     if (xQueueReceive(paired_peers, paired, pdMS_TO_TICKS(2500)) == pdTRUE) {
-      if ((!have_persisted || memcmp(paired, persisted, sizeof(paired))) && save_peer(paired)) {
-        memcpy(persisted, paired, sizeof(persisted));
-        have_persisted = true;
-      }
-    } else {
-      start_scan(true, NULL);
+      xSemaphoreTake(peer_lock, portMAX_DELAY);
+      esp_bd_addr_t persisted;
+      if (peer_remembered && !memcmp(paired, remembered_peer, sizeof(paired)) &&
+          (!load_peer(persisted) || memcmp(paired, persisted, sizeof(paired)))) save_peer(paired);
+      xSemaphoreGive(peer_lock);
+    } else if (!reconnect_paused) {
+      start_scan(true, NULL, false);
     }
   }
+}
+
+bool steam_has_peer(void) { return peer_remembered; }
+bool steam_reconnect_paused(void) { return reconnect_paused; }
+
+void steam_pause_reconnect(bool paused) {
+  reconnect_paused = paused;
+}
+
+esp_err_t steam_reconnect_now(void) {
+  if (state == READY || (state == SCANNING && reconnect_scan)) return ESP_OK;
+  return start_scan(true, NULL, false);
+}
+
+esp_err_t steam_forget_peer(void) {
+  if (!peer_lock) return ESP_ERR_INVALID_STATE;
+  xSemaphoreTake(peer_lock, portMAX_DELAY);
+  portENTER_CRITICAL(&scan_lock);
+  if (state == STARTING || state == CONNECTING || state == CONFIGURING) {
+    portEXIT_CRITICAL(&scan_lock);
+    xSemaphoreGive(peer_lock);
+    return ESP_ERR_INVALID_STATE;
+  }
+  const bool known = peer_remembered;
+  esp_bd_addr_t address;
+  memcpy(address, remembered_peer, sizeof(address));
+  peer_remembered = false;
+  const bool scanning = state == SCANNING;
+  const bool linked = state == READY;
+  if (scanning) state = IDLE;
+  portEXIT_CRITICAL(&scan_lock);
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
+  if (result == ESP_OK) {
+    result = nvs_erase_key(handle, "peer");
+    if (result == ESP_ERR_NVS_NOT_FOUND) result = ESP_OK;
+    if (result == ESP_OK) result = nvs_commit(handle);
+    nvs_close(handle);
+  }
+  if (result == ESP_OK) {
+    if (known) esp_ble_remove_bond_device(address);
+    if (linked) {
+      reset_link(IDLE);
+      esp_ble_gattc_close(client, connection);
+    }
+  } else {
+    portENTER_CRITICAL(&scan_lock);
+    peer_remembered = known;
+    portEXIT_CRITICAL(&scan_lock);
+  }
+  if (scanning) esp_ble_gap_stop_scanning();
+  xSemaphoreGive(peer_lock);
+  return result;
 }
 
 static void remember_peer(void) {
@@ -663,6 +845,38 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
   }
 }
 
+// Called with scan_lock held. Keep the strongest entries when the list fills.
+static void remember_advertisement(const uint8_t *address, int rssi,
+                                   const uint8_t *name, size_t length) {
+  size_t index = scan_count;
+  size_t weakest = 0;
+  for (size_t i = 0; i < scan_count; ++i) {
+    if (!memcmp(scan_devices[i].address, address, 6)) {
+      index = i;
+      break;
+    }
+    if (scan_devices[i].rssi < scan_devices[weakest].rssi) weakest = i;
+  }
+  if (index == scan_count) {
+    if (scan_count == STEAM_SCAN_LIMIT) {
+      if (rssi <= scan_devices[weakest].rssi) return;
+      index = weakest;
+    } else {
+      ++scan_count;
+    }
+    memset(&scan_devices[index], 0, sizeof(scan_devices[index]));
+    memcpy(scan_devices[index].address, address, 6);
+  }
+  steam_scan_device_t *device = &scan_devices[index];
+  if (rssi >= -127 && rssi <= 20) device->rssi = rssi;
+  else device->rssi = -127;
+  if (name && length) {
+    if (length >= sizeof(device->name)) length = sizeof(device->name) - 1;
+    memcpy(device->name, name, length);
+    device->name[length] = 0;
+  }
+}
+
 static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) {
   switch (event) {
     case ESP_GAP_BLE_SCAN_PARAM_SET_COMPLETE_EVT:
@@ -679,8 +893,8 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
         const bool extend = extend_manual_scan;
         extend_manual_scan = false;
         if (!extend) {
-          if (!reconnect_scan) last_issue = advertisements ? "no_match" : "no_advertisements";
-          state = reconnect_scan ? IDLE : NOT_FOUND;
+          if (!reconnect_scan && !browse_scan) last_issue = advertisements ? "no_match" : "no_advertisements";
+          state = reconnect_scan || browse_scan ? IDLE : NOT_FOUND;
         }
         portEXIT_CRITICAL(&scan_lock);
         if (extend && esp_ble_gap_start_scanning(20) != ESP_OK) steam_error("scan_start");
@@ -698,6 +912,11 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
            (length == 16 && !memcmp(name, "Steam Controller", 16)));
       portENTER_CRITICAL(&scan_lock);
       ++advertisements;
+      if (browse_scan) {
+        remember_advertisement(param->scan_rst.bda, param->scan_rst.rssi, name, name ? length : 0);
+        portEXIT_CRITICAL(&scan_lock);
+        break;
+      }
       const uint8_t *target = reconnect_scan ? remembered_peer : (manual_target ? manual_peer : NULL);
       const bool match = target ? !memcmp(target, param->scan_rst.bda, sizeof(esp_bd_addr_t)) : steam_name;
       if (match) {
@@ -724,6 +943,8 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
 void steam_init(void) {
   nvs_handle handle;
   if (nvs_open("steam_chime", NVS_READONLY, &handle) == ESP_OK) {
+    uint8_t gain;
+    if (nvs_get_u8(handle, "rumble_gain", &gain) == ESP_OK && gain <= 100) rumble_gain = gain;
     uint8_t profile;
     if (nvs_get_u8(handle, "profile", &profile) == ESP_OK && profile < STEAM_PROFILE_COUNT) {
       active_profile = profile;
@@ -757,7 +978,8 @@ void steam_init(void) {
   esp_ble_gap_set_security_param(ESP_BLE_SM_SET_INIT_KEY, &keys, sizeof(keys));
   esp_ble_gap_set_security_param(ESP_BLE_SM_SET_RSP_KEY, &keys, sizeof(keys));
   peer_remembered = load_peer(remembered_peer);
-  paired_peers = xQueueCreate(1, sizeof(esp_bd_addr_t));
+  peer_lock = xSemaphoreCreateMutex();
+  if (peer_lock) paired_peers = xQueueCreate(1, sizeof(esp_bd_addr_t));
   if (paired_peers && xTaskCreate(reconnect_task, "steam_reconnect", 3072, NULL, 3, NULL) != pdPASS) {
     vQueueDelete(paired_peers);
     paired_peers = NULL;
@@ -765,9 +987,11 @@ void steam_init(void) {
   if (esp_ble_gattc_app_register(0) != ESP_OK) steam_error("client_registration");
 }
 
-static esp_err_t start_scan(bool reconnect, const uint8_t *address) {
+static esp_err_t start_scan(bool reconnect, const uint8_t *address, bool browse) {
   portENTER_CRITICAL(&scan_lock);
   if (!reconnect && state == SCANNING) {
+    if (browse) scan_count = 0;
+    browse_scan = browse;
     // Apply the new target immediately, with a full pairing window after this scan.
     manual_target = address != NULL;
     if (address) memcpy(manual_peer, address, sizeof(manual_peer));
@@ -784,6 +1008,8 @@ static esp_err_t start_scan(bool reconnect, const uint8_t *address) {
     return ESP_ERR_INVALID_STATE;
   }
   reconnect_scan = reconnect;
+  browse_scan = browse;
+  if (browse) scan_count = 0;
   manual_target = address != NULL;
   if (address) memcpy(manual_peer, address, sizeof(manual_peer));
   extend_manual_scan = false;
@@ -806,12 +1032,25 @@ static esp_err_t start_scan(bool reconnect, const uint8_t *address) {
 }
 
 esp_err_t steam_pair(const uint8_t *address) {
-  return start_scan(false, address);
+  return start_scan(false, address, false);
+}
+
+esp_err_t steam_scan_nearby(void) {
+  return start_scan(false, NULL, true);
+}
+
+size_t steam_scan_results(steam_scan_device_t devices[STEAM_SCAN_LIMIT]) {
+  portENTER_CRITICAL(&scan_lock);
+  const size_t count = scan_count;
+  memcpy(devices, scan_devices, count * sizeof(*devices));
+  portEXIT_CRITICAL(&scan_lock);
+  return count;
 }
 
 const char *steam_status(void) {
   static const char *const names[] = {"starting","idle","scanning","connecting","configuring","ready","error","not_found"};
   const steam_state_t current = state;
+  if (current == SCANNING && browse_scan) return "discovering";
   return current == SCANNING && reconnect_scan ? "reconnecting" : names[current];
 }
 
@@ -831,6 +1070,13 @@ bool steam_read(uint8_t input[7]) {
   if (!ready && !was_ready) return false;
   was_ready = ready;
   memcpy(input, neutral, sizeof(neutral));
-  if (ready) xQueuePeek(frames, input, 0);
+  if (ready) {
+    xQueuePeek(frames, input, 0);
+    if (steam_input_age() > 100) {
+      uint8_t modes[3];
+      steam_pad_modes(modes);
+      if (modes[1] == 1) input[5] = input[6] = 128;
+    }
+  }
   return true;
 }
