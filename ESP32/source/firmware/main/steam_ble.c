@@ -124,7 +124,12 @@ static uint16_t input_cccd, battery_handle;
 static volatile unsigned motion_mode;
 static portMUX_TYPE telemetry_lock = portMUX_INITIALIZER_UNLOCKED;
 static steam_telemetry_t telemetry = {.battery_percent = -1, .battery_mv = -1};
-static TickType_t battery_percent_at, battery_mv_at;
+static TickType_t battery_percent_at, battery_mv_at, gyro_sample_at;
+static uint8_t gyro_aim_settings[2]; // gain (zero disables), inversion mask
+static volatile int motion_wire_mode = -1;
+static esp_err_t sync_motion_mode(unsigned requested);
+static bool gameplay_gyro_enabled(void);
+enum { SAN_ANDREAS_MODERN_PROFILE = 3, GYRO_PULL_ON = 36, GYRO_PULL_OFF = 26 };
 #define BATTERY_FRESH_MS 120000
 
 steam_telemetry_t steam_telemetry(void) {
@@ -373,7 +378,10 @@ esp_err_t steam_select_profile(unsigned profile) {
     load_map(profile);
     active_profile = profile;
     // Discard a queued report generated under the previous mapping.
-    if (frames) xQueueOverwrite(frames, neutral);
+    steam_frame_t centered = {.absolute_x = 128, .absolute_y = 128};
+    memcpy(centered.input, neutral, sizeof(centered.input));
+    if (frames) xQueueOverwrite(frames, &centered);
+    if (state == READY) sync_motion_mode(motion_mode);
   }
   return result;
 }
@@ -622,6 +630,7 @@ static void parse_state(const uint8_t *data, size_t length) {
       case 8: {
         int16_t *values = i == 6 ? telemetry.accel : i == 7 ? telemetry.gyro : telemetry.orientation;
         for (unsigned j = 0; j < sizes[i] / 2; ++j) values[j] = (int16_t)read16(chunk + 2 * j);
+        if (i == 7) gyro_sample_at = xTaskGetTickCount();
         break;
       }
     }
@@ -690,20 +699,56 @@ esp_err_t steam_set_logo_brightness(unsigned percent) {
   return valve_setting(45, percent); // LED_USER_BRIGHTNESS
 }
 
-esp_err_t steam_set_motion_mode(unsigned mode) {
-  if (mode > 2) return ESP_ERR_INVALID_ARG;
-  if (state != READY) return ESP_ERR_INVALID_STATE;
-  // Valve SET_SETTINGS, IMU_MODE: off, raw accelerometer/gyro, or quaternion.
-  const uint8_t value = mode == 1 ? 0x18 : mode == 2 ? 0x04 : 0;
-  const unsigned previous = motion_mode;
-  if (mode != previous) {
+void steam_gyro_aim_settings(uint8_t settings[2]) {
+  portENTER_CRITICAL(&telemetry_lock);
+  memcpy(settings, gyro_aim_settings, sizeof(gyro_aim_settings));
+  portEXIT_CRITICAL(&telemetry_lock);
+}
+
+static bool gameplay_gyro_enabled(void) {
+  uint8_t aim[2];
+  steam_gyro_aim_settings(aim);
+  return steam_profile() == SAN_ANDREAS_MODERN_PROFILE && aim[0];
+}
+
+static esp_err_t sync_motion_mode(unsigned requested) {
+  const bool gameplay = gameplay_gyro_enabled();
+  // Temporarily prioritize raw motion for gameplay, then restore the monitor's mode.
+  const uint8_t value = gameplay || requested == 1 ? 0x18 : requested == 2 ? 0x04 : 0;
+  if (value == motion_wire_mode) return ESP_OK;
+  const esp_err_t result = valve_setting(48, value);
+  if (result == ESP_OK) {
     portENTER_CRITICAL(&telemetry_lock);
     telemetry.chunks &= ~0x1c00;
     portEXIT_CRITICAL(&telemetry_lock);
+    motion_wire_mode = value;
   }
-  const esp_err_t result = valve_setting(48, value);
+  return result;
+}
+
+esp_err_t steam_set_motion_mode(unsigned mode) {
+  if (mode > 2) return ESP_ERR_INVALID_ARG;
+  if (state != READY) return ESP_ERR_INVALID_STATE;
+  const esp_err_t result = sync_motion_mode(mode);
   if (result == ESP_OK) motion_mode = mode;
   return result;
+}
+
+esp_err_t steam_set_gyro_aim(uint8_t gain, uint8_t invert) {
+  if ((gain && gain < 25) || gain > 200 || invert > 3) return ESP_ERR_INVALID_ARG;
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
+  if (result != ESP_OK) return result;
+  const uint8_t settings[] = {gain, invert};
+  result = nvs_set_blob(handle, "gyro_aim", settings, sizeof(settings));
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  if (result != ESP_OK) return result;
+  portENTER_CRITICAL(&telemetry_lock);
+  memcpy(gyro_aim_settings, settings, sizeof(settings));
+  portEXIT_CRITICAL(&telemetry_lock);
+  if (state == READY) sync_motion_mode(motion_mode);
+  return ESP_OK;
 }
 
 static void read_battery_level(void) {
@@ -976,6 +1021,7 @@ static void reset_link(steam_state_t next) {
   state = next;
   steam_hold_trackball(false);
   battery_handle = 0;
+  motion_wire_mode = -1;
   portENTER_CRITICAL(&telemetry_lock);
   telemetry = (steam_telemetry_t){.battery_percent = -1, .battery_mv = -1};
   portEXIT_CRITICAL(&telemetry_lock);
@@ -1081,6 +1127,9 @@ static void reconnect_task(void *unused) {
           (!load_peer(persisted) || memcmp(paired, persisted, sizeof(paired)))) save_peer(paired);
       xSemaphoreGive(peer_lock);
     } else if (state == READY) {
+      if (motion_mode || motion_wire_mode >= 0 || gameplay_gyro_enabled()) {
+        sync_motion_mode(motion_mode);
+      }
       const TickType_t now = xTaskGetTickCount();
       if (now - last_battery_read >= pdMS_TO_TICKS(30000)) {
         last_battery_read = now;
@@ -1278,7 +1327,9 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
       esp_ble_conn_update_params_t timing = {.min_int = 6, .max_int = 12, .latency = 0, .timeout = 400};
       memcpy(timing.bda, peer, sizeof(timing.bda));
       esp_ble_gap_update_conn_params(&timing);
-      if (motion_mode) steam_set_motion_mode(motion_mode);
+      if (motion_mode || gameplay_gyro_enabled()) {
+        sync_motion_mode(motion_mode);
+      }
       discover_battery();
       if (jingle_autoplay) steam_jingle_play();
       break;
@@ -1449,6 +1500,12 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
 void steam_init(void) {
   nvs_handle handle;
   if (nvs_open("steam_chime", NVS_READONLY, &handle) == ESP_OK) {
+    uint8_t aim[2];
+    size_t aim_size = sizeof(aim);
+    if (nvs_get_blob(handle, "gyro_aim", aim, &aim_size) == ESP_OK && aim_size == sizeof(aim) &&
+        (aim[0] == 0 || (aim[0] >= 25 && aim[0] <= 200)) && aim[1] <= 3) {
+      memcpy(gyro_aim_settings, aim, sizeof(aim));
+    }
     uint8_t gain;
     if (nvs_get_u8(handle, "rumble_gain", &gain) == ESP_OK && gain <= 100) rumble_gain = gain;
     uint8_t profile;
@@ -1628,6 +1685,39 @@ steam_diagnostics_t steam_diagnostics(void) {
   };
 }
 
+static uint8_t add_gyro_axis(uint8_t stick, int raw, unsigned gain, bool invert) {
+  const int noise_floor = 100;
+  const int magnitude = abs(raw);
+  if (magnitude <= noise_floor) return stick;
+  const int delta = (magnitude - noise_floor) * (int)gain / 1600;
+  const int value = stick + (((raw < 0) != invert) ? -delta : delta);
+  return value < 0 ? 0 : value > 255 ? 255 : value;
+}
+
+static void apply_gyro_aim(uint8_t input[7], bool ready) {
+  static bool soft_pull;
+  static uint32_t previous_link;
+  const uint32_t link = link_generation;
+  if (!ready || link != previous_link || steam_profile() != SAN_ANDREAS_MODERN_PROFILE) {
+    soft_pull = false;
+    previous_link = link;
+    return;
+  }
+  const TickType_t now = xTaskGetTickCount();
+  portENTER_CRITICAL(&telemetry_lock);
+  const uint8_t gain = gyro_aim_settings[0], invert = gyro_aim_settings[1];
+  const uint8_t trigger = telemetry.triggers[0];
+  const bool fresh = (telemetry.chunks & 0x820) == 0x820 &&
+      now - gyro_sample_at <= pdMS_TO_TICKS(80);
+  const int yaw = telemetry.gyro[2], pitch = telemetry.gyro[0];
+  portEXIT_CRITICAL(&telemetry_lock);
+  soft_pull = gain && fresh && trigger >= (soft_pull ? GYRO_PULL_OFF : GYRO_PULL_ON);
+  if (soft_pull) {
+    input[5] = add_gyro_axis(input[5], yaw, gain, invert & 1);
+    input[6] = add_gyro_axis(input[6], pitch, gain, invert & 2);
+  }
+}
+
 bool steam_read(uint8_t input[7]) {
   if (!frames) return false;
   bool ready = state == READY;
@@ -1663,5 +1753,6 @@ bool steam_read(uint8_t input[7]) {
       input[5] = input[6] = 128;
     }
   }
+  apply_gyro_aim(input, ready);
   return true;
 }

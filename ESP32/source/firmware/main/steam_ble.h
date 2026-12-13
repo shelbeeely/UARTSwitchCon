@@ -43,6 +43,8 @@ steam_telemetry_t steam_telemetry(void);
 esp_err_t steam_set_motion_mode(unsigned mode);
 esp_err_t steam_set_logo_brightness(unsigned percent);
 int steam_battery_percent(void);
+void steam_gyro_aim_settings(uint8_t settings[2]);
+esp_err_t steam_set_gyro_aim(uint8_t gain, uint8_t invert);
 
 void steam_init(void);
 bool steam_has_peer(void);
