@@ -296,3 +296,20 @@ its advertised address type. **Find and pair Steam Controller** scans by name, e
 contains an older value. Automatic reconnect looks for the saved controller
 address, including directed BLE advertisements from the controller's normal
 reconnect mode. Use **Find and pair Steam Controller** to select a new pairing.
+
+### Output hosts and controller feedback
+
+The Device tab can save the active Bluetooth Classic host in either of two
+slots. Choose a slot in the web UI or press Back + Start on the Steam Controller
+to cycle slots. Open Bluetooth settings on the selected host to connect. The
+PiShock accepts that host and rejects other hosts while the slot is selected.
+The saved addresses survive a reboot. The restriction starts at Any paired
+host each boot. Pair host and SW2 also return to Any paired host.
+
+The Steam tab has separate Connect, Controls, Feedback, and Hardware sections.
+Test input mutes output for up to one minute. The Feedback section controls
+trackball friction through a maximum coast time and short haptic cues.
+To zero the gyro, place the controller still while raw motion is streaming.
+Gyro zero resets on disconnect. The Device tab can export all four profiles
+and restore them from a single JSON file. This changes active profiles briefly
+and is best done between play sessions.

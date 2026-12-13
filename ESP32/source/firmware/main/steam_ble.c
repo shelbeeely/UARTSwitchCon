@@ -26,7 +26,9 @@ static unsigned hold_generation;
 static unsigned emitted_right_mode, emitted_hold_generation;
 static int16_t previous_rx, previous_ry;
 static TickType_t last_right_move;
-enum { TRACKBALL_MAX_COAST_MS = 650 };
+static volatile uint8_t coast_units = 65; // 10 ms units
+static volatile uint8_t cue_flags = STEAM_CUE_PROFILE;
+static int16_t gyro_yaw_zero, gyro_pitch_zero;
 typedef struct {
   uint8_t input[7];
   uint8_t right_mode, absolute_x, absolute_y;
@@ -49,7 +51,9 @@ static volatile unsigned advertisements;
 static volatile int match_rssi = 127;
 static volatile bool jingle_playing;
 static volatile uint32_t link_generation;
-static QueueHandle_t saved_jingle, pending_jingle;
+static QueueHandle_t saved_jingle, pending_jingle, pending_cue;
+static TaskHandle_t jingle_worker;
+typedef struct { unsigned event; uint32_t link; } cue_request_t;
 
 typedef struct {
   uint16_t length;
@@ -870,11 +874,12 @@ esp_err_t steam_jingle_save(const uint8_t *notes, size_t size) {
 
 esp_err_t steam_jingle_preview(const uint8_t *tuning) {
   if (!valid_tuning(tuning)) return ESP_ERR_INVALID_ARG;
-  if (state != READY || !pending_jingle) return ESP_ERR_INVALID_STATE;
+  if (state != READY || !pending_jingle || !jingle_worker) return ESP_ERR_INVALID_STATE;
   jingle_request_t request = {.link = link_generation};
   if (xQueuePeek(saved_jingle, &request.score, 0) != pdTRUE) return ESP_ERR_INVALID_STATE;
   memcpy(request.tuning, tuning, sizeof(request.tuning));
   xQueueOverwrite(pending_jingle, &request);
+  xTaskNotifyGive(jingle_worker);
   return ESP_OK;
 }
 
@@ -933,11 +938,82 @@ static void play_score(const jingle_request_t *request) {
   }
 }
 
+bool steam_event_cue(unsigned event) {
+  if (!(cue_flags & event)) return true;
+  if (state != READY || jingle_playing || !pending_cue || !jingle_worker) return false;
+  static TickType_t last_cue;
+  const TickType_t now = xTaskGetTickCount();
+  if (now - last_cue < pdMS_TO_TICKS(100)) return false;
+  const cue_request_t cue = {.event = event, .link = link_generation};
+  if (xQueueSend(pending_cue, &cue, 0) != pdTRUE) return false;
+  last_cue = now;
+  xTaskNotifyGive(jingle_worker);
+  return true;
+}
+
+static void prepare_cue(jingle_request_t *request, const cue_request_t *cue) {
+  const unsigned event = cue->event;
+  const unsigned pitch = event == STEAM_CUE_READY ? 69 : event == STEAM_CUE_MACRO ? 62 :
+                         event == STEAM_CUE_MODE ? 66 : 72;
+  memset(request, 0, sizeof(*request));
+  request->link = cue->link;
+  request->tuning[0] = 100;
+  request->tuning[1] = request->tuning[2] = 21;
+  request->tuning[3] = 5;
+  jingle_track_t *track = &request->score.tracks[event == STEAM_CUE_MODE ? RIGHT_PAD : LEFT_PAD];
+  track->notes[0] = pitch;
+  track->notes[1] = 25;
+  track->length = 3;
+  if (event == STEAM_CUE_MACRO || event == STEAM_CUE_READY) {
+    track->notes[3] = pitch + 5;
+    track->notes[4] = 30;
+    track->length = 6;
+  }
+}
+
+void steam_get_qol(uint8_t config[2]) {
+  config[0] = coast_units;
+  config[1] = cue_flags;
+}
+
+esp_err_t steam_set_qol(const uint8_t config[2]) {
+  if (config[0] > 150 || config[1] > 31) return ESP_ERR_INVALID_ARG;
+  nvs_handle handle;
+  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
+  if (result != ESP_OK) return result;
+  result = nvs_set_blob(handle, "qol", config, 2);
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  if (result == ESP_OK) {
+    coast_units = config[0];
+    cue_flags = config[1];
+  }
+  return result;
+}
+
+esp_err_t steam_zero_gyro(void) {
+  const TickType_t now = xTaskGetTickCount();
+  portENTER_CRITICAL(&telemetry_lock);
+  const bool fresh = state == READY && (telemetry.chunks & 0x800) &&
+                     now - gyro_sample_at <= pdMS_TO_TICKS(80);
+  if (fresh) {
+    gyro_yaw_zero = telemetry.gyro[2];
+    gyro_pitch_zero = telemetry.gyro[0];
+  }
+  portEXIT_CRITICAL(&telemetry_lock);
+  return fresh ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
 static void play_jingles(void *unused) {
   (void)unused;
   jingle_request_t request;
   for (;;) {
-    if (xQueueReceive(pending_jingle, &request, portMAX_DELAY) != pdTRUE) continue;
+    ulTaskNotifyTake(pdFALSE, portMAX_DELAY);
+    if (xQueueReceive(pending_jingle, &request, 0) != pdTRUE) {
+      cue_request_t cue;
+      if (!pending_cue || xQueueReceive(pending_cue, &cue, 0) != pdTRUE) continue;
+      prepare_cue(&request, &cue);
+    }
     jingle_playing = true;
     play_score(&request);
     jingle_playing = false;
@@ -952,7 +1028,7 @@ esp_err_t steam_pulse(unsigned pad) {
 }
 
 void steam_profile_cue(unsigned profile) {
-  if (state != READY || jingle_playing || profile >= STEAM_PROFILE_COUNT) return;
+  if (!(cue_flags & STEAM_CUE_PROFILE) || state != READY || jingle_playing || profile >= STEAM_PROFILE_COUNT) return;
   // Left/right combined with a short/long pulse gives four recognizable signals.
   const uint8_t pad = profile & 1;
   const uint8_t repeats = profile & 2 ? 105 : 35;
@@ -1026,6 +1102,7 @@ static void reset_link(steam_state_t next) {
   motion_wire_mode = -1;
   portENTER_CRITICAL(&telemetry_lock);
   telemetry = (steam_telemetry_t){.battery_percent = -1, .battery_mv = -1};
+  gyro_yaw_zero = gyro_pitch_zero = 0;
   portEXIT_CRITICAL(&telemetry_lock);
   open_after_scan = false;
   ++link_generation;
@@ -1538,6 +1615,13 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
 void steam_init(void) {
   nvs_handle handle;
   if (nvs_open("steam_chime", NVS_READONLY, &handle) == ESP_OK) {
+    uint8_t qol[2];
+    size_t qol_size = sizeof(qol);
+    if (nvs_get_blob(handle, "qol", qol, &qol_size) == ESP_OK && qol_size == sizeof(qol) &&
+        qol[0] <= 150 && qol[1] <= 31) {
+      coast_units = qol[0];
+      cue_flags = qol[1];
+    }
     uint8_t aim[2];
     size_t aim_size = sizeof(aim);
     if (nvs_get_blob(handle, "gyro_aim", aim, &aim_size) == ESP_OK && aim_size == sizeof(aim) &&
@@ -1562,9 +1646,10 @@ void steam_init(void) {
   }
   saved_jingle = xQueueCreate(1, sizeof(jingle_t));
   pending_jingle = xQueueCreate(1, sizeof(jingle_request_t));
+  pending_cue = xQueueCreate(1, sizeof(cue_request_t));
   if (saved_jingle && pending_jingle) {
     load_jingle();
-    if (xTaskCreate(play_jingles, "steam_chime", 3072, NULL, 4, NULL) != pdPASS) {
+    if (xTaskCreate(play_jingles, "steam_chime", 3072, NULL, 4, &jingle_worker) != pdPASS) {
       vQueueDelete(pending_jingle);
       pending_jingle = NULL;
     }
@@ -1737,7 +1822,7 @@ static void apply_gyro_aim(uint8_t input[7], bool ready) {
   const uint8_t trigger = telemetry.triggers[0];
   const bool fresh = (telemetry.chunks & 0x820) == 0x820 &&
       now - gyro_sample_at <= pdMS_TO_TICKS(80);
-  const int yaw = telemetry.gyro[2], pitch = telemetry.gyro[0];
+  const int yaw = telemetry.gyro[2] - gyro_yaw_zero, pitch = telemetry.gyro[0] - gyro_pitch_zero;
   portEXIT_CRITICAL(&telemetry_lock);
   soft_pull = gain && fresh && trigger >= (soft_pull ? GYRO_PULL_OFF : GYRO_PULL_ON);
   if (soft_pull) {
@@ -1768,7 +1853,7 @@ bool steam_read(uint8_t input[7]) {
       const unsigned x_speed = abs((int)input[5] - 128);
       const unsigned y_speed = abs((int)input[6] - 128);
       const unsigned peak = x_speed > y_speed ? x_speed : y_speed;
-      const unsigned duration = pdMS_TO_TICKS(TRACKBALL_MAX_COAST_MS * peak / 128);
+      const unsigned duration = pdMS_TO_TICKS(10U * coast_units * peak / 128);
       if (elapsed >= duration) {
         input[5] = input[6] = 128;
       } else {

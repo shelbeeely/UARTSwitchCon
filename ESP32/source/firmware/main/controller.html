@@ -214,6 +214,37 @@
     }
     :root[data-game-theme="san-andreas"] .panel form > label > :is(select, input:not([type="checkbox"])) { margin: 0 }
   }
+
+  .link-strip { display: flex; flex-wrap: wrap; gap: .35rem }
+  .link-chip { display: inline-flex; align-items: center; border: 1px solid var(--line);
+    border-radius: .45rem; padding: .35rem .5rem; min-height: 2rem }
+  .category-layout { display: grid; gap: 1rem; min-width: 0 }
+  .category-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .35rem; align-content: start }
+  .category-nav button { min-width: 0; padding-inline: .25rem; font-size: .875rem }
+  .category-content, .local-workspace { min-width: 0 }
+  .category-content section > h2 { margin-top: 0 }
+  .host-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .65rem }
+  .host-slots > div { border: 1px solid var(--panel-line); border-radius: .5rem; padding: .6rem }
+  .host-slots small { display: block; margin: .35rem 0 }
+  .host-slots button { margin: .2rem 0 }
+  #gyro-trigger-level { display: block; width: min(100%, 22rem); height: 1.25rem }
+  #steam-telemetry-reading { white-space: pre-wrap; overflow-wrap: anywhere }
+  @media (max-width: 43rem) {
+    .connection { align-items: flex-start }
+    .views { position: sticky; top: 0; z-index: 2; background: var(--bg); padding-block: .25rem }
+  }
+  @media (min-width: 60rem) {
+    main, :root[data-game-theme="san-andreas"] main {
+      max-width: 79rem; display: grid; gap: 1.25rem;
+      grid-template-columns: minmax(13rem, 1fr) minmax(0, 4fr);
+    }
+    .game-rail { align-self: start; position: sticky; top: 1rem }
+    .local-identity { display: block; font-size: 1.45rem; margin: 0 0 .7rem }
+    .category-layout { grid-template-columns: 8rem minmax(0, 1fr) }
+    .category-nav { grid-template-columns: 1fr; align-self: start; position: sticky; top: 1rem }
+    .category-nav button { text-align: left; padding-inline: .65rem }
+    #play .board { max-width: 47rem; margin-inline: auto }
+  }
 </style>
 <main>
 <div class="game-rail">
@@ -237,18 +268,21 @@
 </div>
 <div class="local-workspace">
 <div class="connection">
-  <span id="connection-status" role="status">Checking Switch connection…</span>
+  <div class="link-strip">
+  <span id="steam-quick-link" class="link-chip" role="status">Steam · Checking</span>
+  <span id="connection-status" class="link-chip" role="status">Output · Checking</span>
+</div>
   <div class="connection-actions">
-    <button id="quick-pair" type="button" hidden>Pair Switch</button>
+    <button id="quick-pair" type="button" hidden>Pair host</button>
     <button id="fullscreen" type="button" hidden>Full screen</button>
   </div>
 </div>
 <p id="fullscreen-error" role="status" hidden></p>
 <nav class="views" aria-label="Controller views">
-  <button type="button" data-view="play" aria-pressed="true">Controller</button>
+  <button type="button" data-view="play" aria-pressed="true">Play</button>
   <button type="button" data-view="macros" aria-pressed="false">Cheats</button>
-  <button type="button" data-view="steam" aria-pressed="false">Steam Controller</button>
-  <button type="button" data-view="setup" aria-pressed="false">Setup</button>
+  <button type="button" data-view="steam" aria-pressed="false">Steam</button>
+  <button type="button" data-view="setup" aria-pressed="false">Device</button>
 </nav>
 <section id="play" class="view" aria-label="Switch controller">
 <div class="controller-options">
@@ -354,10 +388,32 @@ a plus sign for chords, and @ for milliseconds.</p>
 </details>
 </section>
 
-<section id="setup" class="view panel" aria-label="Setup" hidden>
-<details id="settings" open>
-<summary>Wi-Fi and Switch pairing</summary>
-<h2>Home Wi-Fi</h2>
+<section id="setup" class="view panel" aria-label="Device" hidden><div class="category-layout"><nav class="category-nav" aria-label="Device sections"><button type="button" data-category="output" aria-controls="setup-output" aria-pressed="true">Output</button><button type="button" data-category="network" aria-controls="setup-network" aria-pressed="false">Wi-Fi</button><button type="button" data-category="updates" aria-controls="setup-updates" aria-pressed="false">Updates</button><button type="button" data-category="backups" aria-controls="setup-backups" aria-pressed="false">Backups</button></nav><div class="category-content"><section id="setup-output" data-category-panel="output" aria-label="Output"><h2>Output host</h2>
+<p id="switch-status" role="status">Checking Switch connection…</p>
+<p>Tap Pair host and connect to Pro Controller from the host. On Switch, use Controllers → Change Grip/Order and press L + R if prompted.</p>
+<div class="row">
+  <button id="pair">Pair host</button>
+  <button data-face="48">L + R</button>
+</div>
+<form id="output-host-form">
+  <label>Connect to<select id="output-target">
+    <option value="0">Any paired host</option><option value="1">Switch slot</option><option value="2">Other host slot</option>
+  </select></label>
+  <button type="submit">Select host</button>
+</form>
+<p id="output-host-state" role="status"></p><p id="output-action-status" role="status"></p>
+<div class="host-slots">
+  <div><strong>Switch slot</strong><small id="output-slot-0"></small>
+    <button type="button" data-save-host="0">Save connected host</button>
+    <button type="button" data-save-host="2">Clear slot</button>
+  </div>
+  <div><strong>Other host slot</strong><small id="output-slot-1"></small>
+    <button type="button" data-save-host="1">Save connected host</button>
+    <button type="button" data-save-host="3">Clear slot</button>
+  </div>
+</div>
+<p>Back + Start switches between saved hosts. Open Bluetooth pairing on the selected host to connect.</p>
+</section><section id="setup-network" data-category-panel="network" aria-label="Wi-Fi" hidden><details id="settings" open><summary>Home network</summary><h2>Home Wi-Fi</h2>
 <p id="network-status" role="status">Checking network…</p>
 <p id="network-address" hidden>
   <a id="wifi-host"></a> · <a id="wifi-ip"></a>
@@ -372,18 +428,10 @@ a plus sign for chords, and @ for milliseconds.</p>
 </form>
 <p>After it joins, reconnect your phone to home Wi-Fi and open the address shown above.
 The UARTSwitchCon hotspot is still available for setup and recovery.</p>
-<h2>Switch pairing</h2>
-<p id="switch-status" role="status">Checking Switch connection…</p>
-<p>Open Controllers → Change Grip/Order on the Switch, then tap Pair Switch.
-If the console asks, press and hold L + R below.</p>
-<div class="row">
-  <button id="pair">Pair Switch</button>
-  <button data-face="48">L + R</button>
-</div>
-</details>
-
-<details>
+</details></section><section id="setup-updates" data-category-panel="updates" aria-label="Updates" hidden><details>
 <summary>Firmware updates</summary>
+<p id="firmware-installed"></p>
+<p id="firmware-available"></p>
 <p id="update-status" role="status">Connect the PiShock and phone to home Wi-Fi to check GitHub.</p>
 <div class="row">
   <button id="check-update">Check for updates</button>
@@ -391,10 +439,28 @@ If the console asks, press and hold L + R below.</p>
 </div>
 <label>Or choose an OTA firmware file<input id="update-file" type="file" accept=".bin"></label>
 </details>
-</section>
-<section id="steam" class="view panel" aria-label="Steam Controller (2015)" hidden>
-<h2>Steam Controller (2015)</h2>
-<details open>
+</section><section id="setup-backups" data-category-panel="backups" aria-label="Backups" hidden><h2>Profile backups</h2>
+<div class="row">
+  <button type="button" id="export-all-profiles">Export all profiles</button>
+  <label>Restore all profiles <input id="restore-all-profiles" type="file" accept=".json,application/json"></label>
+</div>
+<p>Backups include button mappings, macro slots, trackpad modes and tuning, gyro aim, cues, and the profile cycle shortcut. Export and restore briefly change the active profile.</p>
+<p id="all-backup-status" role="status"></p>
+</section></div></div></section>
+<section id="steam" class="view panel" aria-label="Steam Controller" hidden><div class="category-layout"><nav class="category-nav" aria-label="Steam Controller sections"><button type="button" data-category="connection" aria-controls="steam-connection" aria-pressed="true">Connect</button><button type="button" data-category="controls" aria-controls="steam-controls" aria-pressed="false">Controls</button><button type="button" data-category="feedback" aria-controls="steam-feedback" aria-pressed="false">Feedback</button><button type="button" data-category="hardware" aria-controls="steam-hardware" aria-pressed="false">Hardware</button></nav><div class="category-content"><section id="steam-connection" data-category-panel="connection" aria-label="Connect"><details open>
+<summary>Test input and inspect connections</summary>
+<label><input type="checkbox" id="steam-pause"> Pause automatic reconnect</label>
+<p id="steam-recovery-status" role="status"></p>
+<dl class="input-monitor">
+  <div><dt>Steam Controller → PiShock</dt><dd id="steam-link-monitor"></dd></div>
+  <div><dt>PiShock → output host</dt><dd id="switch-link-monitor"></dd></div>
+  <div><dt>Physical input → mapped button</dt><dd id="steam-route-monitor"></dd></div>
+  <div><dt>Latest Switch report</dt><dd id="switch-button-monitor"></dd></div>
+</dl>
+<label><input id="preview-inputs" type="checkbox"> Test inputs without sending them to the host</label>
+<p id="preview-input-status" role="status"></p>
+</details>
+<details>
 <summary>Pairing and diagnostics</summary>
 <p>With Valve BLE firmware installed, turn the controller off, then hold Y and press Steam to pair.</p>
 <label>Pair by Bluetooth address (optional)
@@ -402,7 +468,7 @@ If the console asks, press and hold L + R below.</p>
          autocomplete="off" spellcheck="false">
 </label>
 <p id="steam-status" role="status">Checking the Steam Controller link…</p>
-<p>Board LED: slow flash while scanning, fast flash after a match, steady when connected.</p>
+
 <div id="steam-diagnostics" hidden>
   <progress id="steam-progress" max="4" value="0" aria-label="Steam Controller pairing progress"></progress>
   <p id="steam-scan-detail"></p>
@@ -418,18 +484,7 @@ If the console asks, press and hold L + R below.</p>
 <p id="steam-scan-status" role="status" hidden></p>
 <ul id="steam-scan-list" class="nearby-devices" aria-label="Nearby BLE devices" hidden></ul>
 </details>
-<details open>
-<summary>Connection and input monitor</summary>
-<label><input type="checkbox" id="steam-pause"> Pause automatic reconnect</label>
-<p id="steam-recovery-status" role="status"></p>
-<dl class="input-monitor">
-  <div><dt>Steam Controller → PiShock</dt><dd id="steam-link-monitor"></dd></div>
-  <div><dt>PiShock → Switch</dt><dd id="switch-link-monitor"></dd></div>
-  <div><dt>Physical input → mapped button</dt><dd id="steam-route-monitor"></dd></div>
-  <div><dt>Latest Switch report</dt><dd id="switch-button-monitor"></dd></div>
-</dl>
-</details>
-<details id="steam-mapping">
+</section><section id="steam-controls" data-category-panel="controls" aria-label="Controls" hidden><details id="steam-mapping">
 <summary>Button mapping</summary>
 <p>Choose a Switch button for each Steam Controller input. Hold a button on the controller to highlight it here.</p>
 <label id="game-context-label" hidden>San Andreas control context
@@ -510,6 +565,21 @@ If the console asks, press and hold L + R below.</p>
 <p id="steam-pad-position" role="status"></p>
 <p id="steam-pad-status" role="status"></p>
 </details>
+<details id="steam-gyro-aim" hidden>
+<summary>Gyro aim</summary>
+<form id="steam-gyro-aim-form">
+  <label><input id="steam-gyro-enable" type="checkbox"> Aim with a soft left trigger pull</label>
+  <label>Sensitivity (%) <input id="steam-gyro-gain" type="number" min="25" max="200" value="100" required></label>
+  <label><input id="steam-gyro-invert-x" type="checkbox"> Invert horizontal gyro</label>
+  <label><input id="steam-gyro-invert-y" type="checkbox"> Invert vertical gyro</label>
+  <button type="submit">Save gyro aim</button>
+</form>
+<p>Hold a soft pull and turn the controller to move the camera. A full click still sends your mapped trigger button.</p>
+<button type="button" id="zero-gyro">Zero gyro</button>
+<label>Left trigger travel <meter id="gyro-trigger-level" min="0" max="255" low="26" high="36" value="0"></meter></label>
+<p id="gyro-trigger-detail"></p>
+<p id="steam-gyro-status" role="status"></p>
+</details>
 <details>
 <summary>Profile shortcuts and backup</summary>
 <form id="steam-cycle-form">
@@ -534,37 +604,21 @@ If the console asks, press and hold L + R below.</p>
 <button type="button" id="steam-copy">Copy profile</button>
 <p id="steam-profile-tools-status" role="status"></p>
 </details>
-<details id="steam-gyro-aim" hidden>
-<summary>Gyro aim</summary>
-<form id="steam-gyro-aim-form">
-  <label><input id="steam-gyro-enable" type="checkbox"> Aim with a soft left trigger pull</label>
-  <label>Sensitivity (%) <input id="steam-gyro-gain" type="number" min="25" max="200" value="100" required></label>
-  <label><input id="steam-gyro-invert-x" type="checkbox"> Invert horizontal gyro</label>
-  <label><input id="steam-gyro-invert-y" type="checkbox"> Invert vertical gyro</label>
-  <button type="submit">Save gyro aim</button>
+</section><section id="steam-feedback" data-category-panel="feedback" aria-label="Feedback" hidden><details open>
+<summary>Gameplay feedback</summary>
+<form id="qol-form">
+  <label>Trackball coast limit (ms)<input id="qol-coast" type="number" min="0" max="1500" step="10" value="650" required></label>
+  <fieldset><legend>Play a cue for</legend>
+  <label><input type="checkbox" data-cue="1"> Macro start</label>
+  <label><input type="checkbox" data-cue="2"> Profile change</label>
+  <label><input type="checkbox" data-cue="4"> Trackpad mode change</label>
+  <label><input type="checkbox" data-cue="8"> Both Bluetooth links ready</label>
+  <label><input type="checkbox" data-cue="16"> Button presses</label>
+  </fieldset>
+  <button type="submit">Save feedback</button>
 </form>
-<p>Hold a soft pull and turn the controller to move the camera. A full click still sends your mapped trigger button.</p>
-<p id="steam-gyro-status" role="status"></p>
-</details>
-<details>
-<summary>Hardware telemetry</summary>
-<p id="steam-battery-reading">Battery reading unavailable</p>
-<label>Motion reports
-  <select id="steam-motion-mode" disabled>
-    <option value="0">Off</option>
-    <option value="1">Accelerometer and gyro</option>
-    <option value="2">Orientation quaternion</option>
-  </select>
-</label>
-<p id="steam-motion-status" role="status"></p>
-<form id="steam-logo-form">
-  <label>Steam logo brightness (%) <input id="steam-logo" type="number" min="0" max="100" value="50" required></label>
-  <button id="steam-logo-apply" type="submit" disabled>Apply brightness</button>
-</form>
-<p id="steam-logo-status" role="status"></p>
-<pre id="steam-telemetry-reading"></pre>
-</details>
-<details>
+<p id="qol-status" role="status"></p>
+</details><details>
 <summary>Haptics and connection chime</summary>
 <div class="row">
   <button type="button" id="steam-left" disabled>Test left haptic</button>
@@ -594,7 +648,26 @@ If the console asks, press and hold L + R below.</p>
   <button id="chime-default" type="button" disabled>Restore default</button>
 </div>
 <p id="chime-status" role="status"></p>
-</details></section>
+</details></section><section id="steam-hardware" data-category-panel="hardware" aria-label="Hardware" hidden><details>
+<summary>Hardware telemetry</summary>
+<p id="steam-battery-reading">Battery reading unavailable</p>
+<label>Motion reports
+  <select id="steam-motion-mode" disabled>
+    <option value="0">Off</option>
+    <option value="1">Accelerometer and gyro</option>
+    <option value="2">Orientation quaternion</option>
+  </select>
+</label>
+<p id="steam-motion-status" role="status"></p>
+<form id="steam-logo-form">
+  <label>Steam logo brightness (%) <input id="steam-logo" type="number" min="0" max="100" value="50" required></label>
+  <button id="steam-logo-apply" type="submit" disabled>Apply brightness</button>
+</form>
+<p id="steam-logo-status" role="status"></p>
+<pre id="steam-telemetry-reading"></pre>
+</details>
+</section></div></div></section>
+
 </div>
 </main>
 <script>
@@ -1642,7 +1715,7 @@ async function submitSteamMacro(remove) {
     if (!remove) {
       const action = Number(macroAction.value);
       if (!chord && action) throw new Error('Select a paddle or button combination.');
-      if ((chord & cancelMask) === cancelMask || (chord && cycleMask && (cycleMask & chord) === chord)) {
+      if ((chord & cancelMask) === cancelMask || chord === outputHostChord || (chord && cycleMask && (cycleMask & chord) === chord)) {
         throw new Error('This trigger overlaps a controller shortcut.');
       }
       if (chord && deviceChords.some((saved, index) => index !== slot && saved &&
@@ -1898,6 +1971,7 @@ let trackpadDirty = false;
 let cycleDirty = false;
 let profileToolsBusy = false;
 let cycleMask = 0;
+const outputHostChord = 20480; // Back + Start
 const cancelMask = (1 << 12) | (1 << 13);
 const chordNames = mask => steamInputNames.filter((_, index) => mask & (1 << index)).join(' + ');
 
@@ -2429,12 +2503,235 @@ chimeFile.addEventListener('change', async () => {
   }
 });
 
+for (const button of document.querySelectorAll('[data-category]')) {
+  button.addEventListener('click', () => {
+    const group = button.closest('.category-layout');
+    for (const option of group.querySelectorAll('[data-category]')) {
+      option.setAttribute('aria-pressed', String(option === button));
+    }
+    for (const panel of group.querySelectorAll('[data-category-panel]')) {
+      panel.hidden = panel.dataset.categoryPanel !== button.dataset.category;
+    }
+  });
+}
+
+const quickSteam = document.querySelector('#steam-quick-link');
+const outputTarget = document.querySelector('#output-target');
+const outputHostState = document.querySelector('#output-host-state');
+const outputActionStatus = document.querySelector('#output-action-status');
+const outputButtons = [...document.querySelectorAll('[data-save-host]')];
+const noOutputAddress = '00:00:00:00:00:00';
+let outputBusy = false;
+let outputDraft = false;
+let outputState = {};
+outputTarget.addEventListener('change', () => { outputDraft = true; });
+
+function showOutputHosts(data) {
+  outputState = data;
+  if (!Array.isArray(data.output_hosts)) return;
+  const labels = ['Any paired host', 'Switch slot', 'Other host slot'];
+  data.output_hosts.forEach((mac, index) => {
+    const saved = mac !== noOutputAddress;
+    document.querySelector(`#output-slot-${index}`).textContent = saved ? mac : 'Empty';
+    outputTarget.options[index + 1].disabled = !saved;
+    outputButtons.find(button => Number(button.dataset.saveHost) === index).disabled = outputBusy || !data.paired;
+    outputButtons.find(button => Number(button.dataset.saveHost) === index + 2).disabled = outputBusy || !saved;
+  });
+  if (!outputDraft && !outputBusy) outputTarget.value = data.output_selected;
+  const info = [labels[data.output_selected]];
+  if (data.output_host && data.output_host !== noOutputAddress) info.push(data.output_host);
+  if (data.output_host_rejected) info.push('A different host tried to connect');
+  if (data.output_auth_error >= 0) info.push(`Authentication failed (0x${data.output_auth_error.toString(16)})`);
+  outputHostState.textContent = info.join(' · ');
+}
+
+async function outputCommand(command) {
+  if (outputBusy || !outputState.output_hosts) return;
+  outputBusy = true;
+  const submit = document.querySelector('#output-host-form button');
+  submit.disabled = true;
+  showOutputHosts(outputState);
+  try {
+    await manage('/steam', new Uint8Array(command));
+    outputDraft = false;
+    outputActionStatus.textContent = '';
+  } catch (error) {
+    outputActionStatus.textContent = error.message;
+  } finally {
+    outputBusy = submit.disabled = false;
+    await updateSettings();
+  }
+}
+
+document.querySelector('#output-host-form').addEventListener('submit', event => {
+  event.preventDefault();
+  outputCommand([37, Number(outputTarget.value)]);
+});
+for (const button of outputButtons) {
+  button.addEventListener('click', () => {
+    const slot = Number(button.dataset.saveHost);
+    if (slot >= 2 && !confirm('Clear this host shortcut?')) return;
+    outputCommand([36, slot]);
+  });
+}
+
+const qolForm = document.querySelector('#qol-form');
+const qolStatus = document.querySelector('#qol-status');
+const qolCoast = document.querySelector('#qol-coast');
+const cueFields = [...qolForm.querySelectorAll('[data-cue]')];
+let qolDirty = false;
+qolForm.addEventListener('input', () => { qolDirty = true; });
+qolForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const submit = qolForm.querySelector('button');
+  submit.disabled = true;
+  try {
+    const cues = cueFields.reduce((mask, field) => field.checked ? mask | Number(field.dataset.cue) : mask, 0);
+    await manage('/steam', new Uint8Array([32, qolCoast.valueAsNumber / 10, cues]));
+    qolDirty = false;
+    qolStatus.textContent = 'Feedback settings saved.';
+  } catch (error) {
+    qolStatus.textContent = error.message;
+  } finally {
+    submit.disabled = false;
+    await updateSettings();
+  }
+});
+
+const previewInputs = document.querySelector('#preview-inputs');
+const previewInputStatus = document.querySelector('#preview-input-status');
+let previewBusy = false;
+previewInputs.addEventListener('change', async () => {
+  previewBusy = previewInputs.disabled = true;
+  try {
+    await manage('/steam', new Uint8Array([34, Number(previewInputs.checked)]));
+  } catch (error) {
+    previewInputStatus.textContent = error.message;
+  } finally {
+    previewBusy = previewInputs.disabled = false;
+    await updateSettings();
+  }
+});
+
+document.querySelector('#zero-gyro').addEventListener('click', async () => {
+  try {
+    await manage('/steam', new Uint8Array([33]));
+    gyroStatus.textContent = 'Gyro zeroed. Bias resets when the controller disconnects.';
+  } catch {
+    gyroStatus.textContent = 'Place the controller still with raw gyro streaming, then try again.';
+  }
+});
+
+const allBackupStatus = document.querySelector('#all-backup-status');
+const exportAll = document.querySelector('#export-all-profiles');
+const restoreAll = document.querySelector('#restore-all-profiles');
+function validPair(value, limits) {
+  return Array.isArray(value) && value.length === 2 &&
+    value.every((item, i) => Number.isInteger(item) && item >= 0 && item <= limits[i]);
+}
+async function runAllProfiles(operation) {
+  if (profileToolsBusy || changingProfile || macroBusy || mapBusy) return;
+  profileToolsBusy = exportAll.disabled = restoreAll.disabled = true;
+  releaseAll();
+  let original;
+  try {
+    const response = await fetch('/status', {cache: 'no-store', signal: AbortSignal.timeout(3000)});
+    if (!response.ok) throw new Error('Unable to read the active profile.');
+    const status = await response.json();
+    original = status.steam_profile;
+    if (!Number.isInteger(original) || original < 0 || original > 3) throw new Error('Invalid active profile.');
+    await operation(status);
+    allBackupStatus.textContent = 'Profile operation complete.';
+  } catch (error) {
+    allBackupStatus.textContent = error.message;
+  } finally {
+    if (Number.isInteger(original) && original >= 0 && original <= 3) {
+      try {
+        await manage('/steam', new Uint8Array([14, original]));
+      } catch {
+        allBackupStatus.textContent += ' Could not return to the original profile.';
+      }
+    }
+    restoreAll.value = '';
+    profileToolsBusy = exportAll.disabled = restoreAll.disabled = false;
+    await updateSettings();
+  }
+}
+exportAll.addEventListener('click', () => runAllProfiles(async status => {
+  const profiles = [];
+  for (let profile = 0; profile < 4; profile++) {
+    allBackupStatus.textContent = `Reading profile ${profile + 1} of 4…`;
+    await manage('/steam', new Uint8Array([14, profile]));
+    profiles.push(await readProfileBackup());
+  }
+  const backup = {kind: 'PiShock profiles', version: 1, profiles, gyro: status.steam_gyro_aim,
+    feedback: status.steam_qol, shortcut: [status.steam_cycle_profiles, status.steam_cycle_chord]};
+  const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], {type: 'application/json'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'pishock-profiles.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}));
+restoreAll.addEventListener('change', () => {
+  const file = restoreAll.files[0];
+  if (!file) return;
+  if (!confirm('Replace all four saved profiles with this backup?')) {
+    restoreAll.value = '';
+    return;
+  }
+  runAllProfiles(async () => {
+    if (file.size > 120000) throw new Error('Choose a PiShock profiles file under 120 KB.');
+    const backup = JSON.parse(await file.text());
+    if (backup.kind !== 'PiShock profiles' || backup.version !== 1 ||
+        !Array.isArray(backup.profiles) || backup.profiles.length !== 4 ||
+        !validPair(backup.gyro, [200, 3]) || (backup.gyro[0] && backup.gyro[0] < 25) ||
+        !validPair(backup.feedback, [150, 31]) || !validPair(backup.shortcut, [15, 0xfffff])) {
+      throw new Error('Invalid PiShock profiles file.');
+    }
+    for (const profile of backup.profiles) validateBackup(profile);
+    for (let profile = 0; profile < 4; profile++) {
+      allBackupStatus.textContent = `Restoring profile ${profile + 1} of 4…`;
+      await restoreProfileBackup(backup.profiles[profile], profile);
+    }
+    await manage('/steam', new Uint8Array([31, ...backup.gyro]));
+    await manage('/steam', new Uint8Array([32, ...backup.feedback]));
+    const [mask, chord] = backup.shortcut;
+    await manage('/steam', new Uint8Array([16, mask, chord & 255, chord >> 8 & 255, chord >> 16]));
+  });
+});
+
+function showQol(data) {
+  const ready = data.steam === 'ready';
+  quickSteam.dataset.state = ready ? 'connected' : 'disconnected';
+  const brief = {ready: 'Connected', reconnecting: 'Reconnecting', connecting: 'Connecting',
+    configuring: 'Configuring', scanning: 'Scanning', discovering: 'Scanning', error: 'Check link'};
+  quickSteam.textContent = 'Steam · ' + (brief[data.steam] || 'Disconnected');
+  showOutputHosts(data);
+  document.querySelector('#firmware-installed').textContent = `Installed · ${data.version}`;
+  if (!qolDirty && Array.isArray(data.steam_qol)) {
+    qolCoast.value = data.steam_qol[0] * 10;
+    cueFields.forEach(field => { field.checked = Boolean(data.steam_qol[1] & Number(field.dataset.cue)); });
+  }
+  if (!previewBusy && typeof data.steam_input_test === 'boolean') {
+    previewInputs.checked = data.steam_input_test;
+    previewInputStatus.textContent = data.steam_input_test ? 'Output muted. Test mode ends automatically after one minute.' : '';
+  }
+  const sample = data.steam_telemetry;
+  const trigger = sample?.triggers?.[0] || 0;
+  document.querySelector('#gyro-trigger-level').value = trigger;
+  document.querySelector('#gyro-trigger-detail').textContent = (sample?.chunks & 0x20) ?
+    `${Math.round(trigger * 100 / 255)}% · ${sample.buttons & 2 ? 'Full click' : trigger >= 36 ? 'Soft pull' : 'Below soft-pull threshold'}` :
+    'Waiting for trigger data.';
+}
+
 async function updateSettings() {
   try {
     const response = await fetch('/status', {cache: 'no-store', signal: AbortSignal.timeout(2500)});
     if (!response.ok) throw new Error('Status unavailable');
     const data = await response.json();
     showSteam(data.steam, data.steam_step);
+    showQol(data);
     showSteamDiagnostics(data);
     void updateNearbyDevices(data.steam);
     if (!changingProfile && Number.isInteger(data.steam_profile) && data.steam_profile !== deviceProfile) {
@@ -2481,12 +2778,15 @@ async function updateSettings() {
     switchStatus.textContent = data.paired ? 'Switch connected.' :
       Date.now() < pairingUntil ? 'Ready to pair. Open Change Grip/Order on the Switch.' :
       'Switch disconnected.';
-    if (data.paired) showConnection('connected', 'Switch connected');
+    if (data.steam_input_test) showConnection('pairing', 'Output · Test mode');
+    else if (data.paired) showConnection('connected', 'Output · Connected');
     else if (Date.now() < pairingUntil) showConnection('pairing', 'Pairing · Open Change Grip/Order');
-    else showConnection('disconnected', 'Switch disconnected');
+    else showConnection('disconnected', 'Output · Disconnected');
   } catch {
     if (!updatingWifi) networkStatus.textContent = 'Device unreachable. Rejoin its hotspot to recover.';
     switchStatus.textContent = 'Switch status unavailable.';
+    quickSteam.textContent = 'Steam · Status unavailable';
+    quickSteam.dataset.state = 'offline';
     if (!updatingFirmware) showConnection('offline', 'PiShock unreachable');
   }
 }
@@ -2572,7 +2872,7 @@ for (const button of viewButtons) {
     releaseAll();
     for (const panel of views) panel.hidden = panel.id !== target;
     for (const tab of viewButtons) tab.setAttribute('aria-pressed', tab === button);
-    if (setupActive() || target === 'steam') updateSettings();
+    if (target === 'setup' || target === 'steam') updateSettings();
   });
 }
 
@@ -2605,8 +2905,9 @@ checkUpdate.addEventListener('click', async () => {
     if (latest.ota !== 'pishock-ota-v1' || !/^[0-9a-f]{12}$/.test(latest.version)) {
       throw new Error('GitHub has no compatible PiShock OTA build yet.');
     }
+    document.querySelector('#firmware-available').textContent = `Available · ${latest.version}`;
     if (current.version === 'pishock-ota-' + latest.version) {
-      updateStatus.textContent = `Firmware ${latest.version} is current.`;
+      updateStatus.textContent = 'Firmware is current.';
     } else {
       availableVersion = latest.version;
       updateStatus.textContent = `Installed ${current.version}. GitHub has ${latest.version}.`;
