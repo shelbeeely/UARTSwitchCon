@@ -1315,7 +1315,7 @@ void app_main() {
 
 
   esp_bt_controller_config_t bt_cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
-  esp_bt_mem_release(ESP_BT_MODE_BLE);
+  // Retain both controller memory regions for the Steam BLE and Switch Classic links.
   if ((ret = esp_bt_controller_init(&bt_cfg)) != ESP_OK) {
     ESP_LOGE(TAG, "initialize controller failed: %s\n", esp_err_to_name(ret));
     return;
