@@ -471,6 +471,10 @@ If the console asks, press and hold L + R below.</p>
     <option value="2">Cycle left pad mode</option>
     <option value="3">Cycle right pad mode</option>
   </select></label>
+  <label hidden>Press type <select id="steam-pad-trigger">
+    <option value="0">Tap to switch</option>
+    <option value="128">Hold to switch (350 ms)</option>
+  </select></label>
   <label>Button sequence <textarea id="steam-macro-sequence" required placeholder="L R A DOWN"></textarea></label>
   <div class="row">
     <button type="button" id="steam-macro-preview">Preview sequence</button>
@@ -1472,6 +1476,7 @@ function resetProfileEditors() {
   macroStatus.textContent = '';
   macroSequence.value = '';
   macroAction.value = '0';
+  padTrigger.value = '0';
   showMacroAction();
   macroButtons.forEach(button => { button.checked = false; });
 }
@@ -1522,11 +1527,13 @@ const macroForm = document.querySelector('#steam-macro-form');
 const macroSlot = document.querySelector('#steam-macro-slot');
 const macroSequence = document.querySelector('#steam-macro-sequence');
 const macroAction = document.querySelector('#steam-macro-action');
+const padTrigger = document.querySelector('#steam-pad-trigger');
 const macroSequenceControls = [macroSequence.closest('label'), document.querySelector('#steam-macro-preview'),
   document.querySelector('#steam-macro-copy')];
 let deviceActions = [];
 function showMacroAction() {
   macroSequence.required = macroAction.value === '0';
+  padTrigger.closest('label').hidden = macroSequence.required;
   macroSequenceControls.forEach(control => { control.hidden = !macroSequence.required; });
 }
 macroAction.addEventListener('change', showMacroAction);
@@ -1551,7 +1558,7 @@ function showSteamMacros() {
   const chord = deviceChords[Number(macroSlot.value)] || 0;
   const current = chord ? steamInputNames.filter((_, index) => chord & (1 << index)).join(' + ') : 'No trigger saved';
   const savedAction = deviceActions[Number(macroSlot.value)];
-  macroCurrent.textContent = savedAction ? current + ' · ' + macroAction.options[savedAction].textContent : current;
+  macroCurrent.textContent = savedAction ? current + ' · ' + macroAction.options[savedAction & 127].textContent + (savedAction & 128 ? ' (hold)' : ' (tap)') : current;
   macroSave.disabled = changingProfile || deviceChords.length !== 4 || macroBusy;
   macroRemove.disabled = changingProfile || !chord || macroBusy;
 }
@@ -1559,7 +1566,9 @@ macroSlot.addEventListener('change', () => {
   const chord = deviceChords[Number(macroSlot.value)] || 0;
   macroButtons.forEach(checkbox => { checkbox.checked = Boolean(chord & Number(checkbox.value)); });
   macroSequence.value = '';
-  macroAction.value = deviceActions[Number(macroSlot.value)] || 0;
+  const action = deviceActions[Number(macroSlot.value)] || 0;
+  macroAction.value = action & 127;
+  padTrigger.value = action & 128;
   showMacroAction();
   showSteamMacros();
 });
@@ -1595,7 +1604,7 @@ async function submitSteamMacro(remove) {
           ((saved & chord) === saved || (saved & chord) === chord))) {
         throw new Error('This trigger overlaps another macro in this profile.');
       }
-      const phases = Number(macroAction.value) ? [Number(macroAction.value)] : draftMacroPhases();
+      const phases = Number(macroAction.value) ? [Number(macroAction.value) | Number(padTrigger.value)] : draftMacroPhases();
       if (phases.length > 1000) throw new Error('Use a shorter sequence for an on-device macro.');
       body = new Uint8Array([12, slot, chord & 255, (chord >> 8) & 255, chord >> 16, ...phases]);
     }
@@ -1891,7 +1900,7 @@ function validateBackup(backup) {
         !integers(macro.phases, macro.phases.length, 255) ||
         Boolean(macro.phases.length) !== Boolean(macro.chord)) throw new Error('Invalid macro in profile backup.');
     if (backup.version === 3 && macro.phases.length === 1 &&
-        macro.phases[0] >= 1 && macro.phases[0] <= 3) continue;
+        (macro.phases[0] & 127) >= 1 && (macro.phases[0] & 127) <= 3) continue;
     if (macro.phases.length % 5) throw new Error('Invalid macro timing in profile backup.');
     let total = 0;
     for (let i = 0; i < macro.phases.length; i += 5) {

@@ -38,6 +38,11 @@ typedef struct {
 } steam_macro_t;
 static steam_macro_t macros[MACRO_SLOTS];
 static unsigned latched_macros;
+enum { PAD_ACTION_HOLD = 0x80, PAD_HOLD_MS = 350 };
+static struct {
+  TickType_t pressed_at;
+  bool pending;
+} pad_triggers[MACRO_SLOTS];
 static bool steam_sequence;
 static uint8_t *sequence;
 static size_t sequence_size;
@@ -77,11 +82,16 @@ static void activate_sequence(uint8_t *phases, size_t size, bool from_steam) {
   steam_sequence = from_steam;
 }
 
+static bool valid_pad_action(uint8_t command) {
+  const unsigned action = command & ~PAD_ACTION_HOLD;
+  return action >= STEAM_PAD_TOGGLE_TRACKBALL && action <= STEAM_PAD_CYCLE_RIGHT;
+}
+
 static bool decode_macro(steam_macro_t *macro, const uint8_t *body, size_t size) {
   if (size <= 3 || size > 3 + MACRO_BYTES || (body[2] & 0xf0)) return false;
   const uint32_t chord = body[0] | ((uint32_t)body[1] << 8) | ((uint32_t)body[2] << 16);
   if (!chord) return false;
-  if (size == 4 && body[3] >= STEAM_PAD_TOGGLE_TRACKBALL && body[3] <= STEAM_PAD_CYCLE_RIGHT) {
+  if (size == 4 && valid_pad_action(body[3])) {
     *macro = (steam_macro_t){.chord = chord, .pad_action = body[3]};
     return true;
   }
@@ -133,6 +143,7 @@ static esp_err_t save_macro(unsigned slot, const uint8_t *body, size_t size) {
   free(macros[slot].phases);
   macros[slot] = replacement;
   latched_macros |= 1U << slot;
+  pad_triggers[slot].pending = false;
   xSemaphoreGive(input_lock);
   return ESP_OK;
 }
@@ -149,6 +160,7 @@ static esp_err_t select_profile(unsigned profile) {
     const uint8_t neutral[] = {0, 0, 8, 128, 128, 128, 128};
     xQueueOverwrite(input_queue, neutral);
     latched_macros = (1U << MACRO_SLOTS) - 1;
+    memset(pad_triggers, 0, sizeof(pad_triggers));
     for (unsigned i = 0; i < MACRO_SLOTS; ++i) {
       free(macros[i].phases);
       macros[i] = next[i];
@@ -269,7 +281,7 @@ static esp_err_t restore_profile(const uint8_t *data, size_t size) {
     if (phases > MACRO_BYTES || phases > size - offset - 5 ||
         chord > PHYSICAL_MASK || (!!phases != !!chord) ||
         (phases && !(data[1] == 3 && phases == 1 &&
-          entry[3] >= STEAM_PAD_TOGGLE_TRACKBALL && entry[3] <= STEAM_PAD_CYCLE_RIGHT) &&
+          valid_pad_action(entry[3])) &&
          !valid_phases(entry + 3, phases))) return ESP_ERR_INVALID_ARG;
     offsets[slot] = offset + 2;
     lengths[slot] = phases ? 3 + phases : 0;
@@ -383,6 +395,28 @@ static esp_err_t start_sequence(httpd_req_t *req) {
   return httpd_resp_send(req, "", 0);
 }
 
+// A tap fires on release. A hold fires once at the threshold.
+static void update_pad_trigger(unsigned slot, unsigned command, bool held,
+                               bool was_held, bool blocked, TickType_t now) {
+  if (blocked) {
+    pad_triggers[slot].pending = false;
+    return;
+  }
+  if (held && !was_held) {
+    pad_triggers[slot].pressed_at = now;
+    pad_triggers[slot].pending = true;
+  }
+  if (!pad_triggers[slot].pending) return;
+  const bool hold_action = command & PAD_ACTION_HOLD;
+  const bool long_press = now - pad_triggers[slot].pressed_at >= pdMS_TO_TICKS(PAD_HOLD_MS);
+  if ((hold_action && held && long_press) || (!hold_action && !held && !long_press)) {
+    steam_apply_pad_action(command & ~PAD_ACTION_HOLD);
+    pad_triggers[slot].pending = false;
+  } else if (!held) {
+    pad_triggers[slot].pending = false;
+  }
+}
+
 bool phone_read(uint8_t input[7]) {
   static const uint8_t neutral[7] = {0, 0, 8, 128, 128, 128, 128};
   if (!input_queue || !input_lock) return false;
@@ -409,12 +443,14 @@ bool phone_read(uint8_t input[7]) {
   for (unsigned slot = 0; slot < MACRO_SLOTS; ++slot) {
     const steam_macro_t *macro = &macros[slot];
     const unsigned bit = 1U << slot;
-    if (!macro->chord || (pressed & macro->chord) != macro->chord) continue;
-    held_macros |= bit;
+    const bool held = macro->chord && (pressed & macro->chord) == macro->chord;
+    if (held) held_macros |= bit;
     if (macro->pad_action) {
-      if (!cancel && !cycle && !(latched_macros & bit)) steam_apply_pad_action(macro->pad_action);
+      update_pad_trigger(slot, macro->pad_action, held, latched_macros & bit,
+                         cancel || cycle || strcmp(steam_status(), "ready"), now);
       continue;
     }
+    if (!held) continue;
     held_sequence_trigger = true;
     if (cancel || cycle || sequence || manual || (latched_macros & bit) || !phone_switch_connected()) continue;
     uint8_t *phases = malloc(macro->size);
