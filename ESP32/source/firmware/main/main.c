@@ -1008,6 +1008,34 @@ void send_task(void* pvParameters) {
   }
 }
 
+#ifdef LED_GPIO
+static void startBlink(void *unused) {
+  (void)unused;
+  unsigned tick = 0;
+  while (1) {
+    const char *steam = steam_status();
+    bool on = connected || !strcmp(steam, "ready");
+    if (!strcmp(steam, "scanning") || !strcmp(steam, "reconnecting") || !strcmp(steam, "discovering")) on = tick % 10 < 3;
+    else if (!strcmp(steam, "connecting") || !strcmp(steam, "configuring")) on = tick % 2 == 0;
+    else if (!on) on = tick % 16 == 0 || tick % 16 == 3;
+    gpio_set_level(LED_GPIO, on);
+    ++tick;
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
+}
+#endif
+// callback for hidd connection changes
+void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
+  const char* TAG = "connection_cb";
+
+  switch (state) {
+    case ESP_HIDD_CONN_STATE_CONNECTED:
+      ESP_LOGI(TAG, "connected to %02x:%02x:%02x:%02x:%02x:%02x", bd_addr[0],
+               bd_addr[1], bd_addr[2], bd_addr[3], bd_addr[4], bd_addr[5]);
+      ESP_LOGI(TAG, "setting bluetooth non connectable");
+      esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
+
+      xSemaphoreTake(xSemaphore, portMAX_DELAY);
 #ifdef UARTSWITCHCON_PHONE
       if (output_selected && memcmp(bd_addr, output_hosts[output_selected - 1], sizeof(output_active))) {
         output_rejected = true;
@@ -1310,7 +1338,7 @@ void app_main() {
 
 #ifdef LED_GPIO
   gpio_config_t io_conf;
-  io_conf.intr_type = GPIO_PIN_INTR_DISABLE;
+  io_conf.intr_type = GPIO_INTR_DISABLE;
   io_conf.mode = GPIO_MODE_OUTPUT;
   io_conf.pin_bit_mask = 1ULL << LED_GPIO;
   io_conf.pull_down_en = 0;
@@ -1362,11 +1390,11 @@ void app_main() {
   ESP_LOGI(TAG, "setting device name");
 
   if (CONTROLLER_TYPE == JOYCON_L)
-    esp_bt_dev_set_device_name("Joy-Con (L)");
+    esp_bt_gap_set_device_name("Joy-Con (L)");
   else if (CONTROLLER_TYPE == JOYCON_R)
-    esp_bt_dev_set_device_name("Joy-Con (R)");
+    esp_bt_gap_set_device_name("Joy-Con (R)");
   else
-    esp_bt_dev_set_device_name("Pro Controller");
+    esp_bt_gap_set_device_name("Pro Controller");
 
   esp_bt_gap_set_cod(class, ESP_BT_SET_COD_ALL);
   ESP_LOGI(TAG, "setting hid device class");

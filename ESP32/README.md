@@ -14,11 +14,26 @@ the installed application. If automatic bootloader entry fails, hold **SW2
 (IO0)**, press and release **SW1 (EN)**, then release SW2. Retry with the
 installer's manual boot option. After flashing, tap SW1 with SW2 released.
 
-For a local build, use the patched ESP-IDF and Xtensa versions pinned in the
-[Actions workflow](../.github/workflows/esp32.yml). From
-`ESP32/source/firmware`, run `make flash ESPPORT=/dev/ttyUSB0`.
-The target is PiShock 2023. The USB controller protocol and diagnostic are in
-[Protocol.md](../Protocol.md) and [switchcon_smoke.py](../tools/switchcon_smoke.py).
+For this branch, install ESP-IDF **5.5.2** and run `idf.py build` in
+`ESP32/source/firmware`. The OTA partition table keeps the same offsets as
+the legacy PiShock build.
+
+### Test the migration and roll back
+
+For a PiShock already on the OTA layout, keep a copy of its working firmware
+artifact and upload only the experimental `OpenSwitchPad.bin` through the
+device’s web UI. This leaves its existing bootloader and working app slot
+in place. Bluetooth pairing and boot behavior on an existing PiShock
+require hardware verification.
+
+In **Device → Updates → Firmware updates**, choose **Keep this version**
+after testing both Bluetooth links. A pending trial with a usable previous
+slot rolls back after three minutes. If the trial fails before the dashboard
+loads, press SW1 with SW2 released to let the rollback-capable bootloader
+try the prior slot. **Restore previous firmware** is also available while
+a compatible image remains in the other slot. Each new install replaces
+that slot. For USB recovery, use the saved working firmware artifact and
+the installer instructions above.
 
 ## Connect from your phone
 
