@@ -127,23 +127,105 @@
     #play[data-layout="horizontal"] .right-bank .cross { grid-area: 1 / 1 / span 2; }
     #play[data-layout="horizontal"] .center { grid-template-columns: repeat(2, 1fr); }
   }
+
+  /* The San Andreas palette applies to the entire local controller app. */
+  :root[data-game-theme="san-andreas"] {
+    --bg: #b5c694; --text: #f3f3e3; --accent: #f2f3df; --accent-ink: #192017;
+    --surface: #252c22; --panel-line: #5c6954; --field: #303a2c;
+    --key-fill: #354332; --line: #617454; --connected: #d6eab7;
+    --header-ink: #202a1c; --menu-row: #30382d;
+  }
+  :root[data-game-theme="san-andreas"] body {
+    background:
+      linear-gradient(157deg, transparent 49%, #b2c294 49.1%, #b2c294 50%, transparent 50.1%),
+      linear-gradient(175deg, #c8d6a8, #b2c697 55%, #819769);
+    min-height: 100vh;
+  }
+  :root[data-game-theme="san-andreas"] body::before {
+    content: ""; position: fixed; inset: 20% 0 0; pointer-events: none;
+    background: #51674a; opacity: .24;
+    clip-path: polygon(0 84%, 0 44%, 9% 44%, 9% 35%, 16% 35%, 16% 48%, 22% 48%,
+      22% 24%, 29% 24%, 29% 9%, 37% 9%, 37% 44%, 45% 44%, 45% 63%, 54% 63%,
+      54% 48%, 66% 48%, 66% 29%, 72% 29%, 72% 5%, 82% 5%, 82% 48%, 90% 48%,
+      90% 36%, 100% 36%, 100% 100%, 0 100%);
+  }
+  .local-identity { display: none }
+  .game-rail, .local-workspace { min-width: 0 }
+  .game-rail > .row:first-of-type { margin-top: 0 }
+  .game-selectors > label { flex: 1; min-width: 9rem }
+  :root[data-game-theme="san-andreas"] main {
+    position: relative; max-width: 79rem; padding-top: clamp(.65rem, 4vw, 2.25rem);
+  }
+  :root[data-game-theme="san-andreas"] .game-rail { color: var(--header-ink) }
+  :root[data-game-theme="san-andreas"] .local-identity {
+    display: block; margin: 0 0 .7rem; border-inline-start: .36rem solid #354b31;
+    padding-inline-start: .65rem; font: 900 clamp(1.55rem, 3vw, 2.65rem)/1 system-ui;
+    letter-spacing: -.045em;
+  }
+  :root[data-game-theme="san-andreas"] .game-selectors {
+    display: grid; margin: 0; gap: .25rem .65rem;
+  }
+  :root[data-game-theme="san-andreas"] .game-selectors select { color: var(--text) }
+  :root[data-game-theme="san-andreas"] #game-profile-status { font-size: .875rem; margin: .3rem 0 .8rem }
+  :root[data-game-theme="san-andreas"] #game-profile-status:empty { display: none }
+  :root[data-game-theme="san-andreas"] .local-workspace {
+    background: var(--surface); padding: .5rem; border-radius: .35rem;
+    border: 1px solid var(--panel-line); box-shadow: 0 12px 40px #203a2330;
+  }
+  :root[data-game-theme="san-andreas"] .views {
+    gap: .25rem; margin: 0 0 .5rem;
+  }
+  :root[data-game-theme="san-andreas"] .views button {
+    border-radius: .16rem; text-transform: uppercase; letter-spacing: .045em;
+    font-weight: 850; font-size: clamp(.75rem, 1.6vw, .95rem);
+  }
+  :root[data-game-theme="san-andreas"] .views button[aria-pressed="true"] {
+    box-shadow: inset 0 -3px #8ca66d;
+  }
+  :root[data-game-theme="san-andreas"] .view.panel {
+    max-width: none; padding: .75rem; border-radius: .2rem; background: #1d261c;
+  }
+  :root[data-game-theme="san-andreas"] .panel summary,
+  :root[data-game-theme="san-andreas"] .panel form > label {
+    min-height: 2.75rem; padding: .55rem .65rem; margin: 0; border-bottom: 1px solid #495744;
+    background: #252e23;
+  }
+  :root[data-game-theme="san-andreas"] .panel details:nth-of-type(odd) > summary,
+  :root[data-game-theme="san-andreas"] .panel form > label:nth-of-type(odd) { background: var(--menu-row) }
+  :root[data-game-theme="san-andreas"] .panel form > label > :is(select, input:not([type="checkbox"])) { margin-bottom: 0 }
+  :root[data-game-theme="san-andreas"] .panel summary { font-weight: 750 }
+  :root[data-game-theme="san-andreas"] :focus-visible { outline: 3px solid #eac879; outline-offset: 2px }
+  @media (max-width: 51.99rem) {
+    :root[data-game-theme="san-andreas"] .game-selectors {
+      grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    }
+    :root[data-game-theme="san-andreas"] .game-selectors label { min-width: 0; margin-top: .2rem }
+    :root[data-game-theme="san-andreas"] .game-selectors select { margin-bottom: .2rem }
+  }
+  @media (min-width: 52rem) {
+    :root[data-game-theme="san-andreas"] main {
+      display: grid; grid-template-columns: minmax(13rem, 1fr) minmax(0, 3.9fr); gap: 1.3rem;
+    }
+    :root[data-game-theme="san-andreas"] .game-rail { padding-top: .7rem }
+    :root[data-game-theme="san-andreas"] .local-identity { margin-bottom: 1.3rem }
+    :root[data-game-theme="san-andreas"] .local-workspace { padding: .65rem }
+    :root[data-game-theme="san-andreas"] .panel form > label:not(:has(input[type="checkbox"])) {
+      display: grid; grid-template-columns: minmax(0, 1fr) minmax(12rem, 46%); gap: .6rem; align-items: center;
+    }
+    :root[data-game-theme="san-andreas"] .panel form > label > :is(select, input:not([type="checkbox"])) { margin: 0 }
+  }
 </style>
 <main>
-<div class="connection">
-  <span id="connection-status" role="status">Checking Switch connection…</span>
-  <div class="connection-actions">
-    <button id="quick-pair" type="button" hidden>Pair Switch</button>
-    <button id="fullscreen" type="button" hidden>Full screen</button>
-  </div>
-</div>
-<p id="fullscreen-error" role="status" hidden></p>
-<div class="row">
-<label for="cheat-game">Game</label>
+<div class="game-rail">
+<h1 class="local-identity">PiShock Controller</h1>
+<div class="row game-selectors">
+<label>Game
 <select id="cheat-game">
   <option>Vice City</option>
   <option>San Andreas</option>
   <option value="imported">General / Imported</option>
 </select>
+</label>
 <label id="game-scheme-label" hidden>Control scheme
   <select id="game-scheme">
     <option value="modern">Modern</option>
@@ -152,6 +234,16 @@
 </label>
 </div>
 <p id="game-profile-status" role="status"></p>
+</div>
+<div class="local-workspace">
+<div class="connection">
+  <span id="connection-status" role="status">Checking Switch connection…</span>
+  <div class="connection-actions">
+    <button id="quick-pair" type="button" hidden>Pair Switch</button>
+    <button id="fullscreen" type="button" hidden>Full screen</button>
+  </div>
+</div>
+<p id="fullscreen-error" role="status" hidden></p>
 <nav class="views" aria-label="Controller views">
   <button type="button" data-view="play" aria-pressed="true">Controller</button>
   <button type="button" data-view="macros" aria-pressed="false">Cheats</button>
@@ -448,6 +540,7 @@ If the console asks, press and hold L + R below.</p>
 </div>
 <p id="chime-status" role="status"></p>
 </details></section>
+</div>
 </main>
 <script>
 const held = new Map();
