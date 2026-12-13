@@ -92,10 +92,6 @@ typedef struct {
 static scan_link_t scan_links[STEAM_SCAN_LIMIT];
 static esp_ble_addr_type_t opening_type;
 static bool open_after_scan;
-static esp_bd_addr_t fallback_peer;
-static esp_ble_addr_type_t fallback_type;
-static int fallback_rssi;
-static bool fallback_seen, fallback_ambiguous;
 static esp_err_t start_scan(bool reconnect, const uint8_t *address, bool browse);
 static QueueHandle_t frames;
 static uint8_t segments[8 * 18], next_segment;
@@ -970,22 +966,13 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
           break;
         }
         const bool extend = extend_manual_scan;
-        const bool use_fallback = reconnect_scan && fallback_seen && !fallback_ambiguous;
         extend_manual_scan = false;
-        if (use_fallback) {
-          memcpy(peer, fallback_peer, sizeof(peer));
-          opening_type = fallback_type;
-          match_rssi = fallback_rssi;
-          last_issue = "";
-          state = CONNECTING;
-        } else if (!extend) {
-          if (reconnect_scan && fallback_ambiguous) last_issue = "multiple_steam";
+        if (!extend) {
           if (!reconnect_scan && !browse_scan) last_issue = advertisements ? "no_match" : "no_advertisements";
           state = reconnect_scan || browse_scan ? IDLE : NOT_FOUND;
         }
         portEXIT_CRITICAL(&scan_lock);
-        if (use_fallback) open_peer();
-        else if (extend && esp_ble_gap_start_scanning(20) != ESP_OK) steam_error("scan_start");
+        if (extend && esp_ble_gap_start_scanning(20) != ESP_OK) steam_error("scan_start");
         break;
       }
       if (state != SCANNING || param->scan_rst.search_evt != ESP_GAP_SEARCH_INQ_RES_EVT) break;
@@ -1009,18 +996,10 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
         portEXIT_CRITICAL(&scan_lock);
         break;
       }
-      const uint8_t *target = reconnect_scan ? remembered_peer : (manual_target ? manual_peer : NULL);
-      const bool match = target ? !memcmp(target, param->scan_rst.bda, sizeof(esp_bd_addr_t)) : steam_name;
-      if (!match && reconnect_scan && steam_name) {
-        if (fallback_seen && memcmp(fallback_peer, param->scan_rst.bda, sizeof(fallback_peer))) {
-          fallback_ambiguous = true;
-        } else {
-          fallback_seen = true;
-          memcpy(fallback_peer, param->scan_rst.bda, sizeof(fallback_peer));
-          fallback_type = param->scan_rst.ble_addr_type;
-          fallback_rssi = param->scan_rst.rssi;
-        }
-      }
+      const bool saved_match = reconnect_scan &&
+          !memcmp(remembered_peer, param->scan_rst.bda, sizeof(remembered_peer));
+      const bool match = manual_target ?
+          !memcmp(manual_peer, param->scan_rst.bda, sizeof(manual_peer)) : steam_name || saved_match;
       if (match) {
         match_rssi = param->scan_rst.rssi;
         memcpy(peer, param->scan_rst.bda, sizeof(peer));
@@ -1125,7 +1104,6 @@ static esp_err_t start_scan(bool reconnect, const uint8_t *address, bool browse)
     return ESP_ERR_INVALID_STATE;
   }
   reconnect_scan = reconnect;
-  fallback_seen = fallback_ambiguous = false;
   browse_scan = browse;
   if (browse) scan_count = 0;
   manual_target = address != NULL;

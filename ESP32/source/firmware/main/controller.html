@@ -397,7 +397,7 @@ If the console asks, press and hold L + R below.</p>
 <details open>
 <summary>Pairing and diagnostics</summary>
 <p>With Valve BLE firmware installed, turn the controller off, then hold Y and press Steam to pair.</p>
-<label>Bluetooth address (saved when you pair)
+<label>Pair by Bluetooth address (optional)
   <input id="steam-address" type="text" placeholder="XX:XX:XX:XX:XX:XX" maxlength="17"
          autocomplete="off" spellcheck="false">
 </label>
@@ -409,7 +409,8 @@ If the console asks, press and hold L + R below.</p>
   <p id="steam-issue" role="status" hidden></p>
 </div>
 <div class="row">
-  <button type="button" id="steam-pair">Pair Steam Controller</button>
+  <button type="button" id="steam-pair">Find and pair Steam Controller</button>
+  <button type="button" id="steam-pair-address">Pair by address</button>
   <button type="button" id="steam-scan">Scan nearby BLE devices</button>
   <button type="button" id="steam-reconnect" disabled>Reconnect now</button>
   <button type="button" id="steam-forget" disabled>Forget Steam Controller</button>
@@ -1276,6 +1277,7 @@ let updatingFirmware = false;
 
 const steamStatus = document.querySelector('#steam-status');
 const steamPair = document.querySelector('#steam-pair');
+const steamPairAddress = document.querySelector('#steam-pair-address');
 const steamLeft = document.querySelector('#steam-left');
 const steamRight = document.querySelector('#steam-right');
 const steamRumble = document.querySelector('#steam-rumble');
@@ -1296,7 +1298,7 @@ function showSteam(state, step) {
   const message = (state === 'configuring' && steamSteps[step]) ||
     steamLabels[state] || 'Steam Controller status unavailable.';
   if (steamStatus.textContent !== message) steamStatus.textContent = message;
-  steamPair.disabled = !['idle', 'error', 'not_found', 'scanning', 'discovering', 'reconnecting'].includes(state);
+  steamPair.disabled = steamPairAddress.disabled = !['idle', 'error', 'not_found', 'scanning', 'discovering', 'reconnecting'].includes(state);
   steamLeft.disabled = steamRight.disabled = state !== 'ready';
 }
 
@@ -1312,7 +1314,6 @@ const steamIssues = {
   scan_setup: 'The Bluetooth scan could not be configured.',
   scan_start: 'The Bluetooth scan could not start.',
   scan_stop: 'The Bluetooth scan could not stop before connecting. Try pairing again.',
-  multiple_steam: 'Several Steam Controllers were found. Scan nearby devices and select yours.',
   no_advertisements: 'No BLE advertisements were received. Put the controller in pairing mode with Y + Steam and retry.',
   no_match: 'Other BLE advertisements were received, but none matched the controller. Check its address and retry with Y + Steam.',
   ble_link: 'The controller was seen, but the BLE connection could not open. Disconnect it from any other host and retry.',
@@ -1982,7 +1983,7 @@ async function updateNearbyDevices(state) {
         button.addEventListener('click', () => {
           document.querySelector('#steam-address').value = device.address;
           nearbyActive = false;
-          steamCommand(0);
+          steamCommand(0, device.address);
         });
         row.append(button);
         return row;
@@ -2022,17 +2023,14 @@ nearbyButton.addEventListener('click', async () => {
   }
 });
 
-async function steamCommand(command) {
+async function steamCommand(command, address) {
   try {
     const body = [command];
-    if (command === 0) {
-      const address = document.querySelector('#steam-address').value.trim();
-      if (address) {
-        if (!/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(address)) {
-          throw new Error('Enter six hexadecimal pairs separated by colons.');
-        }
-        body.push(...address.split(':').map(byte => Number.parseInt(byte, 16)));
+    if (command === 0 && address !== undefined) {
+      if (!/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(address)) {
+        throw new Error('Enter six hexadecimal pairs separated by colons.');
       }
+      body.push(...address.split(':').map(byte => Number.parseInt(byte, 16)));
     }
     await manage('/steam', new Uint8Array(body));
     if (command === 0) await updateSettings();
@@ -2042,6 +2040,7 @@ async function steamCommand(command) {
   }
 }
 steamPair.addEventListener('click', () => steamCommand(0));
+steamPairAddress.addEventListener('click', () => steamCommand(0, savedSteamAddress.value.trim()));
 steamLeft.addEventListener('click', () => steamCommand(1));
 steamRight.addEventListener('click', () => steamCommand(2));
 steamRumble.addEventListener('change', () => steamCommand(steamRumble.checked ? 3 : 4));
