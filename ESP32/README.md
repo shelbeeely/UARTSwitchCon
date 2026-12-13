@@ -255,8 +255,28 @@ report accepted for submission by the Switch HID stack.
 
 The left pad supports click or touch D-pad and left-stick emulation. The
 right pad supports an absolute right stick, relative trackball movement,
-or a touch D-pad. Trackball mode derives stick deflection from swipe speed
-and decays back to center. Touch and click feedback has a per-profile
+a touch D-pad, or horizontal-only camera aiming. Either pad can be turned off.
+In **Macro triggers**, choose either paddle and bind **Toggle right trackball**,
+**Cycle left pad mode**, or **Cycle right pad mode**. A tap or a 350 ms hold changes the active
+mode until it is changed again or the profile is reloaded. Trackball mode derives
+stick deflection from swipe speed. Faster flicks coast longer, up to 650 ms.
+For a momentary override, bind **Trackball while held**. Hold the paddle while
+you swipe and lift your thumb, then release the paddle to stop the coast
+and return to the prior pad mode. **Edge spin** uses right-pad swipes for aiming and keeps turning near the rim.
+**Precision aim** softens right-pad movement near the center. **Steering**
+maps the left pad to the left stick’s horizontal axis. **Radial macro menu**
+plays the current profile’s sequence slots 1–4 by clicking up, right, down,
+or left. Leave the macro trigger blank for a radial-only sequence. Enable
+touch and click feedback for tactile ticks when moving between sectors.
+
+Use **Swap left pad and stick** under **Trackpads** or bind the same action
+under **Macro triggers**. The pad becomes the analog stick, including L3
+with the default mapping. The physical stick takes over the directional
+or radial pad role. If the pad mode already uses the left stick output,
+the physical stick instead acts as a touch D-pad while swapped. Macro triggers still refer to physical controls. The
+swap is active until toggled again or the PiShock restarts.
+
+Touch and click feedback has a per-profile
 strength setting. Switch HD Rumble is translated independently per side
 using the dominant encoded band for each actuator. The strength control
 limits pulse duration on the Steam Controller.
