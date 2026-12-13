@@ -535,6 +535,24 @@ If the console asks, press and hold L + R below.</p>
 <p id="steam-profile-tools-status" role="status"></p>
 </details>
 <details>
+<summary>Hardware telemetry</summary>
+<p id="steam-battery-reading">Battery reading unavailable</p>
+<label>Motion reports
+  <select id="steam-motion-mode" disabled>
+    <option value="0">Off</option>
+    <option value="1">Accelerometer and gyro</option>
+    <option value="2">Orientation quaternion</option>
+  </select>
+</label>
+<p id="steam-motion-status" role="status"></p>
+<form id="steam-logo-form">
+  <label>Steam logo brightness (%) <input id="steam-logo" type="number" min="0" max="100" value="50" required></label>
+  <button id="steam-logo-apply" type="submit" disabled>Apply brightness</button>
+</form>
+<p id="steam-logo-status" role="status"></p>
+<pre id="steam-telemetry-reading"></pre>
+</details>
+<details>
 <summary>Haptics and connection chime</summary>
 <div class="row">
   <button type="button" id="steam-left" disabled>Test left haptic</button>
@@ -1648,6 +1666,73 @@ function describeAge(ms) {
   if (!Number.isFinite(ms) || ms < 0) return 'no reports yet';
   return ms < 1000 ? `${ms} ms ago` : `${(ms / 1000).toFixed(1)} s ago`;
 }
+const steamLogoApply = document.querySelector('#steam-logo-apply');
+const steamLogoStatus = document.querySelector('#steam-logo-status');
+let steamLogoBusy = false;
+document.querySelector('#steam-logo-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  steamLogoBusy = steamLogoApply.disabled = true;
+  try {
+    const brightness = document.querySelector('#steam-logo').valueAsNumber;
+    await manage('/steam', new Uint8Array([30, brightness]));
+    steamLogoStatus.textContent = 'Brightness command sent.';
+  } catch (error) {
+    steamLogoStatus.textContent = error.message;
+  } finally {
+    steamLogoBusy = false;
+    await updateSettings();
+  }
+});
+
+const steamMotionMode = document.querySelector('#steam-motion-mode');
+const steamMotionStatus = document.querySelector('#steam-motion-status');
+let motionBusy = false;
+steamMotionMode.addEventListener('change', async () => {
+  motionBusy = steamMotionMode.disabled = true;
+  steamMotionStatus.textContent = '';
+  try {
+    await manage('/steam', new Uint8Array([29, Number(steamMotionMode.value)]));
+  } catch (error) {
+    steamMotionStatus.textContent = error.message;
+  } finally {
+    motionBusy = false;
+    await updateSettings();
+  }
+});
+
+function showSteamTelemetry(data) {
+  const sample = data.steam_telemetry;
+  if (!sample) return;
+  if (!motionBusy) {
+    steamMotionMode.value = sample.motion_mode;
+    steamMotionMode.disabled = data.steam !== 'ready';
+  }
+  steamLogoApply.disabled = steamLogoBusy || data.steam !== 'ready';
+  const battery = [];
+  if (sample.battery_percent >= 0) battery.push(`${sample.battery_percent}%`);
+  if (sample.battery_mv >= 0) battery.push(`${(sample.battery_mv / 1000).toFixed(3)} V`);
+  document.querySelector('#steam-battery-reading').textContent =
+    battery.length ? 'Battery · ' + battery.join(' · ') : 'Battery reading unavailable';
+  const fields = [];
+  if (sample.chunks & 0x10) fields.push(`Buttons         0x${sample.buttons.toString(16).padStart(6, '0')}`);
+  if (sample.chunks & 0x40) fields.push(`Extra flags     0x${sample.extra_buttons.toString(16).padStart(6, '0')}`);
+  if (sample.chunks & 0x20) fields.push(`Triggers L/R    ${sample.triggers.join(' / ')}`);
+  if (sample.chunks & 0x80) fields.push(`Stick X/Y       ${sample.stick.join(' / ')}`);
+  for (const [label, key, position, touch, click] of [
+    ['Left pad', 'left_pad', 0x100, 0x80000, 0x20000],
+    ['Right pad', 'right_pad', 0x200, 0x100000, 0x40000]
+  ]) {
+    if (!(sample.chunks & position)) continue;
+    const state = sample.buttons & click ? 'clicked' : sample.buttons & touch ? 'touching' : 'released';
+    fields.push(`${label} X/Y · ${sample[key].join(' / ')} · ${state}`);
+  }
+  if (sample.chunks & 0x400) fields.push(`Accel X/Y/Z     ${sample.accel.join(' / ')}`);
+  if (sample.chunks & 0x800) fields.push(`Gyro X/Y/Z      ${sample.gyro.join(' / ')}`);
+  if (sample.chunks & 0x1000) fields.push(`Orientation W/X/Y/Z · ${sample.orientation.join(' / ')}`);
+  if (sample.motion_mode && !(sample.chunks & 0x1c00)) fields.push('Waiting for motion reports…');
+  document.querySelector('#steam-telemetry-reading').textContent = fields.join('\n');
+}
+
 function showLinkMonitor(data) {
   if (typeof data.steam_saved_address === 'string' && data.steam_saved_address !== lastSavedSteamAddress) {
     if (!savedSteamAddress.value || savedSteamAddress.value === lastSavedSteamAddress) {
@@ -2256,6 +2341,7 @@ async function updateSettings() {
     showSteamMacros();
     showProfileTools(data);
     showLinkMonitor(data);
+    showSteamTelemetry(data);
     steamRumble.checked = Boolean(data.steam_rumble);
     chimeAuto.checked = Boolean(data.steam_chime_auto);
     chimePreview.disabled = data.steam !== 'ready';

@@ -127,3 +127,23 @@ The list is limited to 24 unique addresses.
 Addressed Steam pairing (command 0 with a six-byte address) saves the target
 for reconnect and can open a fresh discovery result directly. Status exposes
 the saved address as `steam_saved_address`.
+
+### Steam Controller hardware telemetry
+
+`GET /status` includes `steam_telemetry`. The `chunks` bitmask identifies
+received fields. Bits `0x10`, `0x20`, and `0x40` indicate the main button
+flags, analog triggers (left/right, 0–255), and the optional extra flag bank.
+Bits `0x80`, `0x100`, and `0x200` indicate left-stick, left-pad, and
+right-pad X/Y. Bits `0x400`, `0x800`, and `0x1000` indicate raw signed
+accelerometer X/Y/Z, gyro X/Y/Z, and quaternion W/X/Y/Z. Values for fields
+that have not arrived are placeholders. The panel displays raw IMU counts.
+
+`battery_percent` is set only by a valid standard Battery Level read, when
+the connected controller exposes that characteristic. The Valve BLE status
+layout observed on the 2015 controller supplies `battery_mv`. Either value
+is `-1` when unavailable or stale. The Switch receives one of its standard
+battery bands if a valid percentage is available.
+
+Command 29 requests motion streams: 0 for off, 1 for raw accelerometer and
+gyro, 2 for orientation. Command 30 sends the Steam logo brightness setting
+with one byte in the range 0–100. Both commands require an active Valve link.

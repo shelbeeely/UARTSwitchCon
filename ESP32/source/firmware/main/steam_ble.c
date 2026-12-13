@@ -89,7 +89,33 @@ static volatile bool jingle_autoplay = true;
 static volatile bool jingle_custom;
 static esp_gatt_if_t client = ESP_GATT_IF_NONE;
 static uint16_t connection, service_start, service_end, input_handle, feature_handle;
-static uint16_t input_cccd;
+static uint16_t input_cccd, battery_handle;
+static volatile unsigned motion_mode;
+static portMUX_TYPE telemetry_lock = portMUX_INITIALIZER_UNLOCKED;
+static steam_telemetry_t telemetry = {.battery_percent = -1, .battery_mv = -1};
+static TickType_t battery_percent_at, battery_mv_at;
+#define BATTERY_FRESH_MS 120000
+
+steam_telemetry_t steam_telemetry(void) {
+  const TickType_t now = xTaskGetTickCount();
+  portENTER_CRITICAL(&telemetry_lock);
+  steam_telemetry_t sample = telemetry;
+  if (now - battery_percent_at > pdMS_TO_TICKS(BATTERY_FRESH_MS)) sample.battery_percent = -1;
+  if (now - battery_mv_at > pdMS_TO_TICKS(BATTERY_FRESH_MS)) sample.battery_mv = -1;
+  portEXIT_CRITICAL(&telemetry_lock);
+  sample.motion_mode = motion_mode;
+  return sample;
+}
+
+int steam_battery_percent(void) {
+  const TickType_t now = xTaskGetTickCount();
+  portENTER_CRITICAL(&telemetry_lock);
+  const int percent = now - battery_percent_at <= pdMS_TO_TICKS(BATTERY_FRESH_MS) ?
+      telemetry.battery_percent : -1;
+  portEXIT_CRITICAL(&telemetry_lock);
+  return percent;
+}
+
 static bool setup_auth_retry;
 static esp_gatt_auth_req_t steam_auth = ESP_GATT_AUTH_REQ_NONE;
 static esp_bd_addr_t peer, remembered_peer;
@@ -521,38 +547,75 @@ static void emit_frame(bool right_moved) {
   xQueueOverwrite(frames, &report);
 }
 
-// The 2015 controller sends optional state chunks, retaining omitted fields.
+// Valve BLE state reports include only the chunks that changed.
 static void parse_state(const uint8_t *data, size_t length) {
   if (length < 2 || (data[0] & 15) != 4) return;
   const uint16_t flags = read16(data) & 0xfff0;
-  const uint8_t sizes[] = {3,2,3,4,4,4,6,6,16};
+  const uint8_t sizes[] = {3,2,3,4,4,4,6,6,8};
   size_t required = 2;
   for (unsigned i = 0; i < sizeof(sizes); ++i) {
     if (flags & (0x10U << i)) required += sizes[i];
   }
   if (length < required) return;
   size_t offset = 2;
+  portENTER_CRITICAL(&telemetry_lock);
+  telemetry.chunks |= flags;
   for (unsigned i = 0; i < sizeof(sizes); ++i) {
     if (!(flags & (0x10U << i))) continue;
     const uint8_t *chunk = data + offset;
-    if (i == 0) buttons = chunk[0] | ((uint32_t)chunk[1] << 8) | ((uint32_t)chunk[2] << 16);
-    if (i == 3) {
-      lx = (int16_t)read16(chunk);
-      ly = (int16_t)read16(chunk + 2);
-    }
-    if (i == 4) {
-      px = (int16_t)read16(chunk);
-      py = (int16_t)read16(chunk + 2);
-    }
-    if (i == 5) {
-      rx = (int16_t)read16(chunk);
-      ry = (int16_t)read16(chunk + 2);
+    switch (i) {
+      case 0:
+        buttons = chunk[0] | ((uint32_t)chunk[1] << 8) | ((uint32_t)chunk[2] << 16);
+        telemetry.raw_buttons = buttons;
+        break;
+      case 1:
+        memcpy(telemetry.triggers, chunk, 2);
+        break;
+      case 2:
+        telemetry.extra_buttons = chunk[0] | ((uint32_t)chunk[1] << 8) | ((uint32_t)chunk[2] << 16);
+        break;
+      case 3:
+        telemetry.stick[0] = lx = (int16_t)read16(chunk);
+        telemetry.stick[1] = ly = (int16_t)read16(chunk + 2);
+        break;
+      case 4:
+        telemetry.left_pad[0] = px = (int16_t)read16(chunk);
+        telemetry.left_pad[1] = py = (int16_t)read16(chunk + 2);
+        break;
+      case 5:
+        telemetry.right_pad[0] = rx = (int16_t)read16(chunk);
+        telemetry.right_pad[1] = ry = (int16_t)read16(chunk + 2);
+        break;
+      case 6:
+      case 7:
+      case 8: {
+        int16_t *values = i == 6 ? telemetry.accel : i == 7 ? telemetry.gyro : telemetry.orientation;
+        for (unsigned j = 0; j < sizes[i] / 2; ++j) values[j] = (int16_t)read16(chunk + 2 * j);
+        break;
+      }
     }
     offset += sizes[i];
   }
+  portEXIT_CRITICAL(&telemetry_lock);
   last_input_at = xTaskGetTickCount();
   input_seen = true;
   emit_frame((flags & 0x200) != 0);
+}
+
+static void parse_valve_report(const uint8_t *data, size_t length) {
+  if (length >= 1 && (data[0] & 15) == 5) {
+    // The observed 2015 BLE status layout contains millivolts, not a verified percentage.
+    if (length < 13 || data[1] != 0x55 || data[2] != 0x02) return;
+    const unsigned mv = read16(data + 11);
+    if (mv < 1000 || mv > 4000) return;
+    const TickType_t now = xTaskGetTickCount();
+    portENTER_CRITICAL(&telemetry_lock);
+    telemetry.battery_mv = mv;
+    battery_mv_at = now;
+    portEXIT_CRITICAL(&telemetry_lock);
+    return;
+  }
+  parse_state(data, length);
 }
 
 static void notification(const uint8_t *data, size_t length) {
@@ -570,7 +633,7 @@ static void notification(const uint8_t *data, size_t length) {
   memcpy(segments + index * 18, data + 1, length - 1);
   next_segment++;
   if (data[0] & 0x40) {
-    parse_state(segments, index * 18 + length - 1);
+    parse_valve_report(segments, index * 18 + length - 1);
     next_segment = 0;
   }
 }
@@ -583,6 +646,55 @@ static esp_err_t feature(uint8_t *packet, size_t length) {
   if (length >= 3 && packet[0] == 0x8f && packet[2] < 2) report[3] ^= 1;
   return esp_ble_gattc_write_char(client, connection, feature_handle,
       sizeof(report), report, ESP_GATT_WRITE_TYPE_RSP, steam_auth);
+}
+
+static esp_err_t valve_setting(uint8_t id, uint8_t value) {
+  if (state != READY) return ESP_ERR_INVALID_STATE;
+  uint8_t packet[] = {0x87, 3, id, value, 0};
+  return feature(packet, sizeof(packet));
+}
+
+esp_err_t steam_set_logo_brightness(unsigned percent) {
+  if (percent > 100) return ESP_ERR_INVALID_ARG;
+  return valve_setting(45, percent); // LED_USER_BRIGHTNESS
+}
+
+esp_err_t steam_set_motion_mode(unsigned mode) {
+  if (mode > 2) return ESP_ERR_INVALID_ARG;
+  if (state != READY) return ESP_ERR_INVALID_STATE;
+  // Valve SET_SETTINGS, IMU_MODE: off, raw accelerometer/gyro, or quaternion.
+  const uint8_t value = mode == 1 ? 0x18 : mode == 2 ? 0x04 : 0;
+  const unsigned previous = motion_mode;
+  if (mode != previous) {
+    portENTER_CRITICAL(&telemetry_lock);
+    telemetry.chunks &= ~0x1c00;
+    portEXIT_CRITICAL(&telemetry_lock);
+  }
+  const esp_err_t result = valve_setting(48, value);
+  if (result == ESP_OK) motion_mode = mode;
+  return result;
+}
+
+static void read_battery_level(void) {
+  if (state == READY && battery_handle) {
+    esp_ble_gattc_read_char(client, connection, battery_handle, steam_auth);
+  }
+}
+
+static void discover_battery(void) {
+  esp_bt_uuid_t uuid = {.len = ESP_UUID_LEN_16, .uuid.uuid16 = 0x180f};
+  esp_gattc_service_elem_t service;
+  esp_gattc_char_elem_t level;
+  uint16_t count = 1;
+  if (esp_ble_gattc_get_service(client, connection, &uuid, &service, &count, 0) != ESP_GATT_OK ||
+      !count) return;
+  uuid.uuid.uuid16 = 0x2a19;
+  count = 1;
+  if (esp_ble_gattc_get_char_by_uuid(client, connection, service.start_handle, service.end_handle,
+                                    uuid, &level, &count) != ESP_GATT_OK || !count ||
+      !(level.properties & ESP_GATT_CHAR_PROP_BIT_READ)) return;
+  battery_handle = level.char_handle;
+  read_battery_level();
 }
 
 static bool valid_jingle(const uint8_t *notes, size_t size) {
@@ -806,6 +918,10 @@ void steam_switch_rumble(const uint8_t *data, size_t size) {
 static void reset_link(steam_state_t next) {
   state = next;
   steam_hold_trackball(false);
+  battery_handle = 0;
+  portENTER_CRITICAL(&telemetry_lock);
+  telemetry = (steam_telemetry_t){.battery_percent = -1, .battery_mv = -1};
+  portEXIT_CRITICAL(&telemetry_lock);
   open_after_scan = false;
   ++link_generation;
   input_handle = feature_handle = service_start = service_end = input_cccd = 0;
@@ -899,6 +1015,7 @@ bool steam_saved_address(uint8_t address[6]) {
 static void reconnect_task(void *unused) {
   (void)unused;
   esp_bd_addr_t paired;
+  TickType_t last_battery_read = xTaskGetTickCount();
   for (;;) {
     if (xQueueReceive(paired_peers, paired, pdMS_TO_TICKS(2500)) == pdTRUE) {
       xSemaphoreTake(peer_lock, portMAX_DELAY);
@@ -906,6 +1023,12 @@ static void reconnect_task(void *unused) {
       if (peer_remembered && !memcmp(paired, remembered_peer, sizeof(paired)) &&
           (!load_peer(persisted) || memcmp(paired, persisted, sizeof(paired)))) save_peer(paired);
       xSemaphoreGive(peer_lock);
+    } else if (state == READY) {
+      const TickType_t now = xTaskGetTickCount();
+      if (now - last_battery_read >= pdMS_TO_TICKS(30000)) {
+        last_battery_read = now;
+        read_battery_level();
+      }
     } else if (!reconnect_paused) {
       start_scan(true, NULL, false);
     }
@@ -1098,7 +1221,20 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
       esp_ble_conn_update_params_t timing = {.min_int = 6, .max_int = 12, .latency = 0, .timeout = 400};
       memcpy(timing.bda, peer, sizeof(timing.bda));
       esp_ble_gap_update_conn_params(&timing);
+      if (motion_mode) steam_set_motion_mode(motion_mode);
+      discover_battery();
       if (jingle_autoplay) steam_jingle_play();
+      break;
+    case ESP_GATTC_READ_CHAR_EVT:
+      if (state == READY && battery_handle && param->read.conn_id == connection &&
+          param->read.handle == battery_handle && param->read.status == ESP_GATT_OK &&
+          param->read.value_len == 1 && param->read.value[0] <= 100) {
+        const TickType_t now = xTaskGetTickCount();
+        portENTER_CRITICAL(&telemetry_lock);
+        telemetry.battery_percent = param->read.value[0];
+        battery_percent_at = now;
+        portEXIT_CRITICAL(&telemetry_lock);
+      }
       break;
     case ESP_GATTC_NOTIFY_EVT:
       if (state == READY && param->notify.handle == input_handle) {

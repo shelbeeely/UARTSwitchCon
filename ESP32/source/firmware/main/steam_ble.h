@@ -28,6 +28,22 @@ esp_err_t steam_scan_nearby(void);
 bool steam_saved_address(uint8_t address[6]);
 size_t steam_scan_results(steam_scan_device_t devices[STEAM_SCAN_LIMIT]);
 
+typedef struct {
+  uint16_t chunks; // Union of Valve state flags seen on this connection.
+  uint8_t triggers[2]; // Left, right; raw 0–255.
+  int16_t stick[2], left_pad[2], right_pad[2];
+  int16_t accel[3], gyro[3], orientation[4];
+  uint32_t extra_buttons; // Optional second group, raw.
+  uint32_t raw_buttons; // Includes touch and click flags.
+  int battery_percent, battery_mv; // -1 until received.
+  unsigned motion_mode;
+} steam_telemetry_t;
+
+steam_telemetry_t steam_telemetry(void);
+esp_err_t steam_set_motion_mode(unsigned mode);
+esp_err_t steam_set_logo_brightness(unsigned percent);
+int steam_battery_percent(void);
+
 void steam_init(void);
 bool steam_has_peer(void);
 bool steam_reconnect_paused(void);
