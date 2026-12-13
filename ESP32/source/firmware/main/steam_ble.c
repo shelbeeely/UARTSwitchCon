@@ -162,6 +162,8 @@ static bool peer_remembered;
 static bool manual_target, extend_manual_scan;
 static esp_bd_addr_t manual_peer;
 static volatile bool reconnect_scan;
+static volatile bool directed_scan_unsupported;
+static volatile bool using_directed_scan;
 static QueueHandle_t paired_peers;
 static volatile bool browse_scan;
 static size_t scan_count;
@@ -1083,6 +1085,8 @@ static bool save_peer(const esp_bd_addr_t address) {
 }
 
 static esp_err_t open_peer(void) {
+  last_issue = failed_step = "";
+  disconnect_reason = gatt_error = -1;
   const esp_err_t result = esp_ble_gattc_open(client, peer, opening_type, true);
   if (result != ESP_OK) steam_error("ble_link");
   return result;
@@ -1410,14 +1414,48 @@ static void remember_advertisement(const uint8_t *address, int rssi,
   }
 }
 
+static esp_err_t set_scan_params(bool directed) {
+  using_directed_scan = directed;
+  esp_ble_scan_params_t scan = {
+    .scan_type = BLE_SCAN_TYPE_ACTIVE,
+    .own_addr_type = BLE_ADDR_TYPE_PUBLIC,
+    .scan_filter_policy = directed ? BLE_SCAN_FILTER_ALLOW_UND_RPA_DIR : BLE_SCAN_FILTER_ALLOW_ALL,
+    .scan_interval = 0x70,
+    .scan_window = 0x32,
+    .scan_duplicate = BLE_SCAN_DUPLICATE_DISABLE,
+  };
+  return esp_ble_gap_set_scan_params(&scan);
+}
+
+static esp_err_t scan_failure(const char *issue, esp_err_t result) {
+  if (state != SCANNING) return result;
+  // Some classic ESP32 controller builds reject the extended filter at
+  // parameter setup or when scanning starts. Keep the saved peer and retry.
+  if (using_directed_scan) {
+    directed_scan_unsupported = true;
+    result = set_scan_params(false);
+    if (result == ESP_OK) return ESP_OK;
+    issue = "scan_setup";
+  }
+  failed_step = "";
+  disconnect_reason = gatt_error = -1;
+  steam_error(issue);
+  return result;
+}
+
 static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) {
   switch (event) {
     case ESP_GAP_BLE_SCAN_PARAM_SET_COMPLETE_EVT:
-      if (param->scan_param_cmpl.status != ESP_BT_STATUS_SUCCESS) steam_error("scan_setup");
-      else if (state == SCANNING && esp_ble_gap_start_scanning(reconnect_scan ? 5 : 20) != ESP_OK) steam_error("scan_start");
+      if (state != SCANNING) break;
+      if (param->scan_param_cmpl.status != ESP_BT_STATUS_SUCCESS) {
+        scan_failure("scan_setup", ESP_FAIL);
+      } else {
+        const esp_err_t result = esp_ble_gap_start_scanning(reconnect_scan ? 5 : 20);
+        if (result != ESP_OK) scan_failure("scan_start", result);
+      }
       break;
     case ESP_GAP_BLE_SCAN_START_COMPLETE_EVT:
-      if (param->scan_start_cmpl.status != ESP_BT_STATUS_SUCCESS) steam_error("scan_start");
+      if (param->scan_start_cmpl.status != ESP_BT_STATUS_SUCCESS) scan_failure("scan_start", ESP_FAIL);
       break;
     case ESP_GAP_BLE_SCAN_STOP_COMPLETE_EVT:
       if (param->scan_stop_cmpl.status != ESP_BT_STATUS_SUCCESS) {
@@ -1444,7 +1482,7 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
           state = reconnect_scan || browse_scan ? IDLE : NOT_FOUND;
         }
         portEXIT_CRITICAL(&scan_lock);
-        if (extend && esp_ble_gap_start_scanning(20) != ESP_OK) steam_error("scan_start");
+        if (extend && esp_ble_gap_start_scanning(20) != ESP_OK) scan_failure("scan_start", ESP_FAIL);
         break;
       }
       if (state != SCANNING || param->scan_rst.search_evt != ESP_GAP_SEARCH_INQ_RES_EVT) break;
@@ -1596,18 +1634,8 @@ static esp_err_t start_scan(bool reconnect, const uint8_t *address, bool browse)
   state = SCANNING;
   portEXIT_CRITICAL(&scan_lock);
 
-  esp_ble_scan_params_t scan = {
-    .scan_type = BLE_SCAN_TYPE_ACTIVE,
-    .own_addr_type = BLE_ADDR_TYPE_PUBLIC,
-    // The saved controller can advertise directly to a private PiShock address.
-    .scan_filter_policy = reconnect ? BLE_SCAN_FILTER_ALLOW_UND_RPA_DIR : BLE_SCAN_FILTER_ALLOW_ALL,
-    .scan_interval = 0x70,
-    .scan_window = 0x32,
-    .scan_duplicate = BLE_SCAN_DUPLICATE_DISABLE,
-  };
-  esp_err_t result = esp_ble_gap_set_scan_params(&scan);
-  if (result != ESP_OK) steam_error("scan_setup");
-  return result;
+  const esp_err_t result = set_scan_params(reconnect && !directed_scan_unsupported);
+  return result == ESP_OK ? result : scan_failure("scan_setup", result);
 }
 
 esp_err_t steam_pair(const uint8_t *address) {
