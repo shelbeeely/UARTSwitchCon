@@ -73,6 +73,8 @@ static volatile bool jingle_custom;
 static esp_gatt_if_t client = ESP_GATT_IF_NONE;
 static uint16_t connection, service_start, service_end, input_handle, feature_handle;
 static esp_bd_addr_t peer, remembered_peer;
+static const esp_bd_addr_t default_steam_peer = {0xdb, 0xdd, 0xe1, 0x2f, 0x67, 0x04};
+static const esp_bd_addr_t empty_steam_peer = {0};
 static portMUX_TYPE scan_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool peer_remembered;
 static bool manual_target, extend_manual_scan;
@@ -82,6 +84,14 @@ static QueueHandle_t paired_peers;
 static volatile bool browse_scan;
 static size_t scan_count;
 static steam_scan_device_t scan_devices[STEAM_SCAN_LIMIT];
+typedef struct {
+  esp_ble_addr_type_t type;
+  TickType_t seen_at;
+  bool connectable;
+} scan_link_t;
+static scan_link_t scan_links[STEAM_SCAN_LIMIT];
+static esp_ble_addr_type_t opening_type;
+static bool open_after_scan;
 static esp_err_t start_scan(bool reconnect, const uint8_t *address, bool browse);
 static QueueHandle_t frames;
 static uint8_t segments[8 * 18], next_segment;
@@ -626,6 +636,7 @@ void steam_switch_rumble(const uint8_t *data, size_t size) {
 
 static void reset_link(steam_state_t next) {
   state = next;
+  open_after_scan = false;
   ++link_generation;
   input_handle = feature_handle = service_start = service_end = 0;
   buttons = 0;
@@ -652,11 +663,18 @@ static void reject_link(const char *issue) {
 
 static bool load_peer(esp_bd_addr_t address) {
   nvs_handle handle;
-  if (nvs_open("steam_chime", NVS_READONLY, &handle) != ESP_OK) return false;
   size_t size = sizeof(esp_bd_addr_t);
-  const esp_err_t result = nvs_get_blob(handle, "peer", address, &size);
-  nvs_close(handle);
-  return result == ESP_OK && size == sizeof(esp_bd_addr_t);
+  esp_err_t result = nvs_open("steam_chime", NVS_READONLY, &handle);
+  if (result == ESP_OK) {
+    result = nvs_get_blob(handle, "peer", address, &size);
+    nvs_close(handle);
+  }
+  if (result == ESP_ERR_NVS_NOT_FOUND) {
+    memcpy(address, default_steam_peer, sizeof(default_steam_peer));
+    return true;
+  }
+  return result == ESP_OK && size == sizeof(esp_bd_addr_t) &&
+         memcmp(address, empty_steam_peer, sizeof(empty_steam_peer));
 }
 
 static bool save_peer(const esp_bd_addr_t address) {
@@ -666,6 +684,39 @@ static bool save_peer(const esp_bd_addr_t address) {
   if (result == ESP_OK) result = nvs_commit(handle);
   nvs_close(handle);
   return result == ESP_OK;
+}
+
+static esp_err_t open_peer(void) {
+  const esp_err_t result = esp_ble_gattc_open(client, peer, opening_type, true);
+  if (result != ESP_OK) steam_error("ble_link");
+  return result;
+}
+
+static void finish_scan_for_connection(void) {
+  portENTER_CRITICAL(&scan_lock);
+  const bool pending = open_after_scan;
+  open_after_scan = false;
+  portEXIT_CRITICAL(&scan_lock);
+  if (pending) open_peer();
+}
+
+static esp_err_t stop_scan_for_connection(void) {
+  const esp_err_t result = esp_ble_gap_stop_scanning();
+  if (result != ESP_OK) {
+    portENTER_CRITICAL(&scan_lock);
+    open_after_scan = false;
+    portEXIT_CRITICAL(&scan_lock);
+    steam_error("scan_stop");
+  }
+  return result;
+}
+
+bool steam_saved_address(uint8_t address[6]) {
+  portENTER_CRITICAL(&scan_lock);
+  const bool known = peer_remembered;
+  if (known) memcpy(address, remembered_peer, sizeof(remembered_peer));
+  portEXIT_CRITICAL(&scan_lock);
+  return known;
 }
 
 static void reconnect_task(void *unused) {
@@ -713,14 +764,8 @@ esp_err_t steam_forget_peer(void) {
   const bool linked = state == READY;
   if (scanning) state = IDLE;
   portEXIT_CRITICAL(&scan_lock);
-  nvs_handle handle;
-  esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
-  if (result == ESP_OK) {
-    result = nvs_erase_key(handle, "peer");
-    if (result == ESP_ERR_NVS_NOT_FOUND) result = ESP_OK;
-    if (result == ESP_OK) result = nvs_commit(handle);
-    nvs_close(handle);
-  }
+  // A stored empty address keeps automatic pairing disabled after a reboot.
+  const esp_err_t result = save_peer(empty_steam_peer) ? ESP_OK : ESP_FAIL;
   if (result == ESP_OK) {
     if (known) esp_ble_remove_bond_device(address);
     if (linked) {
@@ -847,7 +892,8 @@ static void gatt_event(esp_gattc_cb_event_t event, esp_gatt_if_t interface,
 
 // Called with scan_lock held. Keep the strongest entries when the list fills.
 static void remember_advertisement(const uint8_t *address, int rssi,
-                                   const uint8_t *name, size_t length) {
+                                   const uint8_t *name, size_t length, esp_ble_addr_type_t address_type,
+                                   esp_ble_evt_type_t event_type, TickType_t now) {
   size_t index = scan_count;
   size_t weakest = 0;
   for (size_t i = 0; i < scan_count; ++i) {
@@ -865,9 +911,21 @@ static void remember_advertisement(const uint8_t *address, int rssi,
       ++scan_count;
     }
     memset(&scan_devices[index], 0, sizeof(scan_devices[index]));
+    scan_links[index] = (scan_link_t){0};
     memcpy(scan_devices[index].address, address, 6);
   }
   steam_scan_device_t *device = &scan_devices[index];
+  const bool named_controller = name &&
+      ((length == 15 && !memcmp(name, "SteamController", 15)) ||
+       (length == 16 && !memcmp(name, "Steam Controller", 16)));
+  if (event_type != ESP_BLE_EVT_SCAN_RSP || named_controller) {
+    scan_links[index] = (scan_link_t){
+      .type = address_type,
+      .seen_at = now,
+      .connectable = event_type == ESP_BLE_EVT_CONN_ADV || event_type == ESP_BLE_EVT_CONN_DIR_ADV ||
+                     (event_type == ESP_BLE_EVT_SCAN_RSP && named_controller),
+    };
+  }
   if (rssi >= -127 && rssi <= 20) device->rssi = rssi;
   else device->rssi = -127;
   if (name && length) {
@@ -886,10 +944,24 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
     case ESP_GAP_BLE_SCAN_START_COMPLETE_EVT:
       if (param->scan_start_cmpl.status != ESP_BT_STATUS_SUCCESS) steam_error("scan_start");
       break;
+    case ESP_GAP_BLE_SCAN_STOP_COMPLETE_EVT:
+      if (param->scan_stop_cmpl.status != ESP_BT_STATUS_SUCCESS) {
+        // Natural scan completion may already have submitted the open.
+        portENTER_CRITICAL(&scan_lock);
+        const bool pending = open_after_scan;
+        open_after_scan = false;
+        portEXIT_CRITICAL(&scan_lock);
+        if (pending) steam_error("scan_stop");
+      } else finish_scan_for_connection();
+      break;
     case ESP_GAP_BLE_SCAN_RESULT_EVT: {
-      if (state != SCANNING) break;
       if (param->scan_rst.search_evt == ESP_GAP_SEARCH_INQ_CMPL_EVT) {
         portENTER_CRITICAL(&scan_lock);
+        if (state != SCANNING) {
+          portEXIT_CRITICAL(&scan_lock);
+          finish_scan_for_connection();
+          break;
+        }
         const bool extend = extend_manual_scan;
         extend_manual_scan = false;
         if (!extend) {
@@ -900,7 +972,7 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
         if (extend && esp_ble_gap_start_scanning(20) != ESP_OK) steam_error("scan_start");
         break;
       }
-      if (param->scan_rst.search_evt != ESP_GAP_SEARCH_INQ_RES_EVT) break;
+      if (state != SCANNING || param->scan_rst.search_evt != ESP_GAP_SEARCH_INQ_RES_EVT) break;
       uint8_t length;
       const uint8_t *name = esp_ble_resolve_adv_data(param->scan_rst.ble_adv,
                                                    ESP_BLE_AD_TYPE_NAME_CMPL, &length);
@@ -910,10 +982,16 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
       const bool steam_name = name &&
           ((length == 15 && !memcmp(name, "SteamController", 15)) ||
            (length == 16 && !memcmp(name, "Steam Controller", 16)));
+      const TickType_t now = xTaskGetTickCount();
       portENTER_CRITICAL(&scan_lock);
+      if (state != SCANNING) {
+        portEXIT_CRITICAL(&scan_lock);
+        break;
+      }
       ++advertisements;
       if (browse_scan) {
-        remember_advertisement(param->scan_rst.bda, param->scan_rst.rssi, name, name ? length : 0);
+        remember_advertisement(param->scan_rst.bda, param->scan_rst.rssi, name, name ? length : 0,
+                               param->scan_rst.ble_addr_type, param->scan_rst.ble_evt_type, now);
         portEXIT_CRITICAL(&scan_lock);
         break;
       }
@@ -921,13 +999,14 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *para
       const bool match = target ? !memcmp(target, param->scan_rst.bda, sizeof(esp_bd_addr_t)) : steam_name;
       if (match) {
         match_rssi = param->scan_rst.rssi;
+        memcpy(peer, param->scan_rst.bda, sizeof(peer));
+        opening_type = param->scan_rst.ble_addr_type;
+        open_after_scan = true;
+        last_issue = "";
         state = CONNECTING;
       }
       portEXIT_CRITICAL(&scan_lock);
-      if (!match) break;
-      memcpy(peer, param->scan_rst.bda, sizeof(peer));
-      esp_ble_gap_stop_scanning();
-      if (esp_ble_gattc_open(client, peer, param->scan_rst.ble_addr_type, true) != ESP_OK) steam_error("ble_link");
+      if (match) stop_scan_for_connection();
       break;
     }
     case ESP_GAP_BLE_SEC_REQ_EVT:
@@ -977,6 +1056,20 @@ void steam_init(void) {
   esp_ble_gap_set_security_param(ESP_BLE_SM_IOCAP_MODE, &io, sizeof(io));
   esp_ble_gap_set_security_param(ESP_BLE_SM_SET_INIT_KEY, &keys, sizeof(keys));
   esp_ble_gap_set_security_param(ESP_BLE_SM_SET_RSP_KEY, &keys, sizeof(keys));
+  // Install this firmware's default once. Keep later choices and Forget across upgrades.
+  nvs_handle peer_config;
+  if (nvs_open("steam_chime", NVS_READWRITE, &peer_config) == ESP_OK) {
+    esp_bd_addr_t applied;
+    size_t length = sizeof(applied);
+    if (nvs_get_blob(peer_config, "fw_peer", applied, &length) != ESP_OK ||
+        length != sizeof(applied) || memcmp(applied, default_steam_peer, sizeof(applied))) {
+      if (nvs_set_blob(peer_config, "peer", default_steam_peer, sizeof(default_steam_peer)) == ESP_OK &&
+          nvs_set_blob(peer_config, "fw_peer", default_steam_peer, sizeof(default_steam_peer)) == ESP_OK) {
+        nvs_commit(peer_config);
+      }
+    }
+    nvs_close(peer_config);
+  }
   peer_remembered = load_peer(remembered_peer);
   peer_lock = xSemaphoreCreateMutex();
   if (peer_lock) paired_peers = xQueueCreate(1, sizeof(esp_bd_addr_t));
@@ -1032,6 +1125,47 @@ static esp_err_t start_scan(bool reconnect, const uint8_t *address, bool browse)
 }
 
 esp_err_t steam_pair(const uint8_t *address) {
+  if (!address) return start_scan(false, NULL, false);
+  if (!peer_lock) return ESP_ERR_INVALID_STATE;
+  xSemaphoreTake(peer_lock, portMAX_DELAY);
+  portENTER_CRITICAL(&scan_lock);
+  const bool can_pair = client != ESP_GATT_IF_NONE &&
+      (state == IDLE || state == ERROR || state == NOT_FOUND || state == SCANNING);
+  const bool changed = !peer_remembered || memcmp(remembered_peer, address, sizeof(remembered_peer));
+  portEXIT_CRITICAL(&scan_lock);
+  if (!can_pair) {
+    xSemaphoreGive(peer_lock);
+    return ESP_ERR_INVALID_STATE;
+  }
+  if (changed && !save_peer(address)) {
+    xSemaphoreGive(peer_lock);
+    return ESP_FAIL;
+  }
+  const TickType_t now = xTaskGetTickCount();
+  portENTER_CRITICAL(&scan_lock);
+  memcpy(remembered_peer, address, sizeof(remembered_peer));
+  peer_remembered = true;
+  bool cached = false;
+  bool scanning = false;
+  if (state == IDLE || state == ERROR || state == NOT_FOUND || state == SCANNING) {
+    for (size_t i = 0; i < scan_count; ++i) {
+      const scan_link_t *link = &scan_links[i];
+      if (!link->connectable || now - link->seen_at > pdMS_TO_TICKS(30000) ||
+          memcmp(scan_devices[i].address, address, sizeof(peer))) continue;
+      memcpy(peer, address, sizeof(peer));
+      opening_type = link->type;
+      match_rssi = scan_devices[i].rssi;
+      scanning = state == SCANNING;
+      open_after_scan = scanning;
+      last_issue = "";
+      state = CONNECTING;
+      cached = true;
+      break;
+    }
+  }
+  portEXIT_CRITICAL(&scan_lock);
+  xSemaphoreGive(peer_lock);
+  if (cached) return scanning ? stop_scan_for_connection() : open_peer();
   return start_scan(false, address, false);
 }
 

@@ -618,9 +618,16 @@ static esp_err_t network_status(httpd_req_t *req) {
   steam_pad_modes(modes);
   unsigned switch_buttons;
   const int switch_age = phone_switch_report(&switch_buttons);
+  uint8_t peer[6];
+  char peer_text[18] = "";
+  if (steam_saved_address(peer)) {
+    snprintf(peer_text, sizeof(peer_text), "%02X:%02X:%02X:%02X:%02X:%02X",
+             (unsigned)peer[0], (unsigned)peer[1], (unsigned)peer[2],
+             (unsigned)peer[3], (unsigned)peer[4], (unsigned)peer[5]);
+  }
   char response[1200];
   snprintf(response, sizeof(response),
-           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u,\"steam_has_peer\":%s,\"steam_paused\":%s,\"steam_input_ms\":%d,\"switch_report_ms\":%d,\"switch_buttons\":%u,\"steam_pad_modes\":[%u,%u,%u],\"steam_rumble_gain\":%u}",
+           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u,\"steam_has_peer\":%s,\"steam_paused\":%s,\"steam_input_ms\":%d,\"switch_report_ms\":%d,\"switch_buttons\":%u,\"steam_pad_modes\":[%u,%u,%u],\"steam_rumble_gain\":%u,\"steam_saved_address\":\"%s\"}",
            ip, hostname, saved ? "true" : "false",
            esp_ota_get_app_description()->version,
            phone_switch_connected() ? "true" : "false",
@@ -632,7 +639,7 @@ static esp_err_t network_status(httpd_req_t *req) {
            position & 255, position >> 8, cycle_profiles, cycle_chord,
            steam_has_peer() ? "true" : "false", steam_reconnect_paused() ? "true" : "false",
            steam_input_age(), switch_age, switch_buttons,
-           (unsigned)modes[0], (unsigned)modes[1], (unsigned)modes[2], steam_rumble_gain());
+           (unsigned)modes[0], (unsigned)modes[1], (unsigned)modes[2], steam_rumble_gain(), peer_text);
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_type(req, "application/json");
   return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);

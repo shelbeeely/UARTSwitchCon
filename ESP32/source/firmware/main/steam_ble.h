@@ -25,6 +25,7 @@ typedef struct {
   char name[25];
 } steam_scan_device_t;
 esp_err_t steam_scan_nearby(void);
+bool steam_saved_address(uint8_t address[6]);
 size_t steam_scan_results(steam_scan_device_t devices[STEAM_SCAN_LIMIT]);
 
 void steam_init(void);

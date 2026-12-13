@@ -268,3 +268,9 @@ address for the pairing scan.
 The local controller interface follows the selected game's theme across
 all tabs. San Andreas additionally shows a controller action reference
 for the selected Classic or Modern scheme and game context.
+
+Entering an address and pressing **Pair Steam Controller** saves it as the
+automatic reconnect target, even when the first connection has yet to succeed.
+A recent result from **Scan nearby BLE devices** can be used directly, including
+its advertised address type. If the controller starts advertising under a new
+address, select the new result or enter it to replace the saved target.
