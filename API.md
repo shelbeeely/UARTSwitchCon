@@ -154,3 +154,18 @@ mask (bit 0 horizontal, bit 1 vertical). Status returns `steam_gyro_aim`
 in the same order. With this option enabled, the Modern profile requests
 raw motion automatically and mixes it into the right stick only while
 the left trigger is held above the soft-pull threshold.
+
+### Controller quality-of-life controls
+
+- Command 32 saves two bytes for maximum trackball coast (0–150 in units of
+  10 ms) and a cue bitmask. Bits 0–4 control macro starts, profile changes via
+  the controller shortcut, pad mode changes via macros, both links ready, and
+  button presses. Status returns these bytes as `steam_qol`.
+- Command 33 zeroes gyro aim using a fresh raw sample. Command 34 takes 0 or 1
+  to turn muted input testing off or on. Testing expires after 60 seconds and
+  is reported as `steam_input_test`.
+- Command 36 takes slot index 0 or 1 to save the active output host, or 2 or 3
+  to clear the corresponding slot. Command 37 selects 0 (any host), 1 or 2
+  (saved slot). Slot selection restricts incoming connections and does not
+  initiate one. Status shows saved and active addresses, selected slot,
+  and the latest output authentication error or wrong-host rejection.

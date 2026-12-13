@@ -26,6 +26,7 @@ static TaskHandle_t profile_worker_handle;
 static uint8_t enabled_profiles;
 static uint32_t profile_chord;
 #define CANCEL_CHORD ((1U << 12) | (1U << 13))
+#define OUTPUT_HOST_CHORD ((1U << 12) | (1U << 14))
 #define PHYSICAL_MASK 0xfffffU
 
 // Packed phase: shared buttons, face buttons, D-pad, duration LE16 in ms.
@@ -38,6 +39,8 @@ typedef struct {
 } steam_macro_t;
 static steam_macro_t macros[MACRO_SLOTS];
 static unsigned latched_macros;
+static bool preview_inputs;
+static TickType_t preview_started;
 enum { PAD_ACTION_HOLD = 0x80, PAD_HOLD_MS = 350 };
 static struct {
   TickType_t pressed_at;
@@ -192,7 +195,7 @@ static void load_shortcut(void) {
 
 static esp_err_t save_shortcut(const uint8_t config[4]) {
   const uint32_t chord = read_chord(config + 1);
-  if ((config[0] & ~15) || chord > PHYSICAL_MASK || chord == CANCEL_CHORD ||
+  if ((config[0] & ~15) || chord > PHYSICAL_MASK || chord == CANCEL_CHORD || chord == OUTPUT_HOST_CHORD ||
       (chord && !(chord & (chord - 1)))) return ESP_ERR_INVALID_ARG;
   nvs_handle handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
@@ -305,6 +308,12 @@ static TimerHandle_t reconnect_timer;
 static char hostname[24] = "uartswitchcon";
 
 bool phone_switch_connected(void);
+void phone_load_hosts(void);
+void phone_output_status(uint8_t slots[2][6], uint8_t active[6], unsigned *selected,
+                         int *auth_error, bool *rejected);
+esp_err_t phone_save_host(unsigned command);
+esp_err_t phone_select_host(unsigned selected);
+bool phone_cycle_host(void);
 int phone_switch_report(unsigned *buttons);
 esp_err_t phone_pair_switch(void);
 
@@ -404,6 +413,7 @@ static void play_steam_macro(const steam_macro_t *macro) {
   if (!phases) return;
   memcpy(phases, macro->phases, macro->size);
   activate_sequence(phases, macro->size, true);
+  steam_event_cue(STEAM_CUE_MACRO);
 }
 
 // A tap fires on release. A hold fires once at the threshold.
@@ -422,6 +432,7 @@ static void update_pad_trigger(unsigned slot, unsigned command, bool held,
   const bool long_press = now - pad_triggers[slot].pressed_at >= pdMS_TO_TICKS(PAD_HOLD_MS);
   if ((hold_action && held && long_press) || (!hold_action && !held && !long_press)) {
     steam_apply_pad_action(command & ~PAD_ACTION_HOLD);
+    steam_event_cue(STEAM_CUE_MODE);
     pad_triggers[slot].pending = false;
   } else if (!held) {
     pad_triggers[slot].pending = false;
@@ -442,6 +453,32 @@ bool phone_read(uint8_t input[7]) {
   steam_active_pad_modes(pad_modes);
   uint32_t pressed = steam_map_status(NULL);
   if (pad_modes[0] == STEAM_LEFT_PAD_RADIAL) pressed &= ~(1U << (steam_left_swapped() ? 19 : 17));
+  static uint32_t previous_buttons;
+  static bool links_ready, ready_cued;
+  const bool both_ready = !strcmp(steam_status(), "ready") && phone_switch_connected();
+  if (both_ready && !links_ready) ready_cued = false;
+  links_ready = both_ready;
+  if (both_ready && !ready_cued) ready_cued = steam_event_cue(STEAM_CUE_READY);
+  if ((pressed & ~previous_buttons) && both_ready) steam_event_cue(STEAM_CUE_BUTTON);
+  previous_buttons = pressed;
+  if (preview_inputs && now - preview_started >= pdMS_TO_TICKS(60000)) preview_inputs = false;
+  if (preview_inputs) {
+    clear_sequence();
+    xQueueReset(input_queue);
+    uint8_t ignored;
+    steam_read_radial_slot(&ignored);
+    steam_hold_trackball(false);
+    latched_macros = (1U << MACRO_SLOTS) - 1;
+    memset(pad_triggers, 0, sizeof(pad_triggers));
+    memcpy(input, neutral, sizeof(neutral));
+    xSemaphoreGive(input_lock);
+    return true;
+  }
+  const bool host_chord = pressed == OUTPUT_HOST_CHORD;
+  static bool host_switch_held, host_switched;
+  if (host_chord && !host_switch_held) host_switched = phone_cycle_host();
+  host_switch_held = host_chord;
+  const bool host_switch = host_chord && host_switched;
   const bool cancel = (pressed & CANCEL_CHORD) == CANCEL_CHORD;
   const bool cycle = profile_chord && pressed == profile_chord && enabled_profiles;
   static bool cycle_held;
@@ -452,6 +489,12 @@ bool phone_read(uint8_t input[7]) {
     xTaskNotifyGive(profile_worker_handle);
   }
   cycle_held = cycle;
+  if (host_switch) {
+    clear_sequence();
+    memcpy(input, neutral, sizeof(neutral));
+    xSemaphoreGive(input_lock);
+    return true;
+  }
   unsigned held_macros = 0;
   bool held_sequence_trigger = false;
   bool hold_trackball = false;
@@ -605,7 +648,9 @@ static esp_err_t steam_control(httpd_req_t *req) {
       ((command == 23 || command == 28 || command == 29 || command == 30) && size != 2) ||
       ((command == 26 || command == 27) && size != 1 + STEAM_CHIME_TUNING_SIZE) ||
       (command == 31 && size != 3) ||
-      (command != 31 && command != 26 && command != 27 && command != 0 && command != 9 && command != 10 && command != 12 && command != 13 && command != 14 && command != 15 && command != 16 && command != 21 && command != 22 && command != 23 && command != 28 && command != 29 && command != 30 && size != 1)) {
+      (command == 32 && size != 3) ||
+      ((command == 34 || command == 36 || command == 37) && size != 2) ||
+      (command != 36 && command != 37 && command != 32 && command != 34 && command != 31 && command != 26 && command != 27 && command != 0 && command != 9 && command != 10 && command != 12 && command != 13 && command != 14 && command != 15 && command != 16 && command != 21 && command != 22 && command != 23 && command != 28 && command != 29 && command != 30 && size != 1)) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Steam Controller payload");
   }
   xSemaphoreTake(profile_lock, portMAX_DELAY);
@@ -656,10 +701,23 @@ static esp_err_t steam_control(httpd_req_t *req) {
     case 29: result = steam_set_motion_mode(body[1]); break;
     case 30: result = steam_set_logo_brightness(body[1]); break;
     case 31: result = steam_set_gyro_aim(body[1], body[2]); break;
+    case 32: result = steam_set_qol(body + 1); break;
+    case 33: result = steam_zero_gyro(); break;
+    case 34:
+      if (body[1] > 1) result = ESP_ERR_INVALID_ARG;
+      else {
+        xSemaphoreTake(input_lock, portMAX_DELAY);
+        preview_inputs = body[1];
+        preview_started = xTaskGetTickCount();
+        xSemaphoreGive(input_lock);
+      }
+      break;
     case 28:
       if (body[1] > 1) result = ESP_ERR_INVALID_ARG;
       else steam_set_left_swap(body[1] != 0);
       break;
+    case 36: result = phone_save_host(body[1]); break;
+    case 37: result = phone_select_host(body[1]); break;
     default: result = ESP_ERR_INVALID_ARG; break;
   }
   xSemaphoreGive(profile_lock);
@@ -683,6 +741,7 @@ static esp_err_t network_status(httpd_req_t *req) {
       config.sta.ssid[0];
   xSemaphoreTake(input_lock, portMAX_DELAY);
   bool sequence_active = sequence != NULL;
+  const bool testing = preview_inputs;
   const unsigned cycle_profiles = enabled_profiles;
   const unsigned cycle_chord = profile_chord;
   unsigned chords[MACRO_SLOTS], actions[MACRO_SLOTS];
@@ -724,9 +783,23 @@ static esp_err_t network_status(httpd_req_t *req) {
   steam_jingle_get_tuning(tuning);
   uint8_t gyro_aim[2];
   steam_gyro_aim_settings(gyro_aim);
-  char response[1840];
+  uint8_t qol[2];
+  steam_get_qol(qol);
+  uint8_t hosts[2][6], active[6];
+  unsigned selected;
+  int host_error;
+  bool host_rejected;
+  phone_output_status(hosts, active, &selected, &host_error, &host_rejected);
+  char host_text[3][18];
+  for (unsigned i = 0; i < 3; ++i) {
+    const uint8_t *mac = i < 2 ? hosts[i] : active;
+    snprintf(host_text[i], sizeof(host_text[i]), "%02X:%02X:%02X:%02X:%02X:%02X",
+             (unsigned)mac[0], (unsigned)mac[1], (unsigned)mac[2],
+             (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+  }
+  char response[2176];
   snprintf(response, sizeof(response),
-           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_chime_tuning\":[%u,%d,%d,%u],\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_macro_actions\":[%u,%u,%u,%u],\"steam_macro_slots\":%u,\"steam_active_pads\":[%u,%u],\"steam_left_swapped\":%s,\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u,\"steam_has_peer\":%s,\"steam_paused\":%s,\"steam_input_ms\":%d,\"switch_report_ms\":%d,\"switch_buttons\":%u,\"steam_pad_modes\":[%u,%u,%u],\"steam_rumble_gain\":%u,\"steam_saved_address\":\"%s\",\"steam_failed_step\":\"%s\",\"steam_disconnect_reason\":%d,\"steam_gatt_error\":%d,\"steam_telemetry\":{\"chunks\":%u,\"buttons\":%u,\"extra_buttons\":%u,\"triggers\":[%u,%u],\"stick\":[%d,%d],\"left_pad\":[%d,%d],\"right_pad\":[%d,%d],\"accel\":[%d,%d,%d],\"gyro\":[%d,%d,%d],\"orientation\":[%d,%d,%d,%d],\"battery_percent\":%d,\"battery_mv\":%d,\"motion_mode\":%u},\"steam_gyro_aim\":[%u,%u]}",
+           "{\"ip\":\"%s\",\"host\":\"%s.local\",\"saved\":%s,\"version\":\"%s\",\"paired\":%s,\"sequence\":%s,\"steam\":\"%s\",\"steam_rumble\":%s,\"steam_chime_auto\":%s,\"steam_chime_custom\":%s,\"steam_chime_tuning\":[%u,%d,%d,%u],\"steam_step\":\"%s\",\"steam_issue\":\"%s\",\"steam_advertisements\":%u,\"steam_rssi\":%d,\"steam_map\":\"%s\",\"steam_pressed\":%u,\"steam_macros\":[%u,%u,%u,%u],\"steam_macro_actions\":[%u,%u,%u,%u],\"steam_macro_slots\":%u,\"steam_active_pads\":[%u,%u],\"steam_left_swapped\":%s,\"steam_profile\":%u,\"steam_trackpad\":[%u,%u,%u],\"steam_trackpad_xy\":[%u,%u],\"steam_cycle_profiles\":%u,\"steam_cycle_chord\":%u,\"steam_has_peer\":%s,\"steam_paused\":%s,\"steam_input_ms\":%d,\"switch_report_ms\":%d,\"switch_buttons\":%u,\"steam_pad_modes\":[%u,%u,%u],\"steam_rumble_gain\":%u,\"steam_saved_address\":\"%s\",\"steam_failed_step\":\"%s\",\"steam_disconnect_reason\":%d,\"steam_gatt_error\":%d,\"steam_telemetry\":{\"chunks\":%u,\"buttons\":%u,\"extra_buttons\":%u,\"triggers\":[%u,%u],\"stick\":[%d,%d],\"left_pad\":[%d,%d],\"right_pad\":[%d,%d],\"accel\":[%d,%d,%d],\"gyro\":[%d,%d,%d],\"orientation\":[%d,%d,%d,%d],\"battery_percent\":%d,\"battery_mv\":%d,\"motion_mode\":%u},\"steam_gyro_aim\":[%u,%u],\"steam_qol\":[%u,%u],\"steam_input_test\":%s,\"output_hosts\":[\"%s\",\"%s\"],\"output_host\":\"%s\",\"output_selected\":%u,\"output_auth_error\":%d,\"output_host_rejected\":%s}",
            ip, hostname, saved ? "true" : "false",
            esp_ota_get_app_description()->version,
            phone_switch_connected() ? "true" : "false",
@@ -749,7 +822,9 @@ static esp_err_t network_status(httpd_req_t *req) {
            telemetry.gyro[0], telemetry.gyro[1], telemetry.gyro[2], telemetry.orientation[0],
            telemetry.orientation[1], telemetry.orientation[2], telemetry.orientation[3],
            telemetry.battery_percent, telemetry.battery_mv, telemetry.motion_mode,
-           (unsigned)gyro_aim[0], (unsigned)gyro_aim[1]);
+           (unsigned)gyro_aim[0], (unsigned)gyro_aim[1],
+           (unsigned)qol[0], (unsigned)qol[1], testing ? "true" : "false",
+           host_text[0], host_text[1], host_text[2], selected, host_error, host_rejected ? "true" : "false");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_type(req, "application/json");
   return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
@@ -875,6 +950,7 @@ void phone_start(void) {
   reconnect_timer = xTimerCreate("join-wifi", pdMS_TO_TICKS(4000), pdFALSE, NULL, reconnect);
   if (!input_queue || !input_lock || !profile_lock || !reconnect_timer) return;
   load_shortcut();
+  phone_load_hosts();
   xTaskCreate(profile_worker, "profile_cycle", 4096, NULL, 3, &profile_worker_handle);
   tcpip_adapter_init();
   ESP_ERROR_CHECK(esp_event_loop_init(wifi_event, NULL));

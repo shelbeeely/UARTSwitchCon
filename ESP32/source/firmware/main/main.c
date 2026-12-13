@@ -176,6 +176,87 @@ void send_byte(uint8_t data) {
 
 #ifdef UARTSWITCHCON_PHONE
 static bool phone_reports_enabled;
+static uint8_t output_hosts[2][6], output_active[6];
+static const uint8_t empty_host[6] = {0};
+static unsigned output_selected;
+static int output_auth_error = -1;
+static bool output_rejected;
+
+void phone_load_hosts(void) {
+  nvs_handle handle;
+  if (nvs_open("host_prefs", NVS_READONLY, &handle) != ESP_OK) return;
+  size_t size = sizeof(output_hosts);
+  uint8_t saved[2][6];
+  if (nvs_get_blob(handle, "slots", saved, &size) == ESP_OK && size == sizeof(saved)) {
+    xSemaphoreTake(xSemaphore, portMAX_DELAY);
+    memcpy(output_hosts, saved, sizeof(saved));
+    xSemaphoreGive(xSemaphore);
+  }
+  nvs_close(handle);
+}
+
+void phone_output_status(uint8_t slots[2][6], uint8_t active[6], unsigned *selected,
+                         int *auth_error, bool *rejected) {
+  xSemaphoreTake(xSemaphore, portMAX_DELAY);
+  memcpy(slots, output_hosts, sizeof(output_hosts));
+  memcpy(active, output_active, sizeof(output_active));
+  *selected = output_selected;
+  *auth_error = output_auth_error;
+  *rejected = output_rejected;
+  xSemaphoreGive(xSemaphore);
+}
+
+esp_err_t phone_save_host(unsigned command) {
+  if (command > 3) return ESP_ERR_INVALID_ARG;
+  const unsigned slot = command & 1;
+  uint8_t saved[2][6];
+  xSemaphoreTake(xSemaphore, portMAX_DELAY);
+  memcpy(saved, output_hosts, sizeof(saved));
+  const bool known = connected && memcmp(output_active, empty_host, sizeof(empty_host));
+  if (command < 2 && known) memcpy(saved[slot], output_active, sizeof(empty_host));
+  if (command >= 2) memcpy(saved[slot], empty_host, sizeof(empty_host));
+  xSemaphoreGive(xSemaphore);
+  if (command < 2 && !known) return ESP_ERR_INVALID_STATE;
+  nvs_handle handle;
+  esp_err_t result = nvs_open("host_prefs", NVS_READWRITE, &handle);
+  if (result != ESP_OK) return result;
+  result = nvs_set_blob(handle, "slots", saved, sizeof(saved));
+  if (result == ESP_OK) result = nvs_commit(handle);
+  nvs_close(handle);
+  if (result != ESP_OK) return result;
+  xSemaphoreTake(xSemaphore, portMAX_DELAY);
+  memcpy(output_hosts, saved, sizeof(saved));
+  if (command >= 2 && output_selected == slot + 1) output_selected = 0;
+  xSemaphoreGive(xSemaphore);
+  return ESP_OK;
+}
+
+esp_err_t phone_select_host(unsigned selected) {
+  if (selected > 2) return ESP_ERR_INVALID_ARG;
+  xSemaphoreTake(xSemaphore, portMAX_DELAY);
+  if (selected && !memcmp(output_hosts[selected - 1], empty_host, sizeof(empty_host))) {
+    xSemaphoreGive(xSemaphore);
+    return ESP_ERR_INVALID_STATE;
+  }
+  output_selected = selected;
+  output_rejected = false;
+  output_auth_error = -1;
+  const bool disconnect = connected && selected &&
+      memcmp(output_active, output_hosts[selected - 1], sizeof(output_active));
+  xSemaphoreGive(xSemaphore);
+  if (disconnect) return esp_hid_device_disconnect();
+  return ESP_OK;
+}
+
+bool phone_cycle_host(void) {
+  xSemaphoreTake(xSemaphore, portMAX_DELAY);
+  unsigned next = 0;
+  if (output_selected != 1 && memcmp(output_hosts[0], empty_host, sizeof(empty_host))) next = 1;
+  else if (output_selected != 2 && memcmp(output_hosts[1], empty_host, sizeof(empty_host))) next = 2;
+  xSemaphoreGive(xSemaphore);
+  return next && phone_select_host(next) == ESP_OK;
+}
+
 bool phone_switch_connected(void) {
   xSemaphoreTake(xSemaphore, portMAX_DELAY);
   bool active = connected;
@@ -184,6 +265,7 @@ bool phone_switch_connected(void) {
 }
 
 esp_err_t phone_pair_switch(void) {
+  phone_select_host(0);
   if (phone_switch_connected()) return esp_hid_device_disconnect();
   return esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
 }
@@ -976,6 +1058,17 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
       esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
 
       xSemaphoreTake(xSemaphore, portMAX_DELAY);
+#ifdef UARTSWITCHCON_PHONE
+      if (output_selected && memcmp(bd_addr, output_hosts[output_selected - 1], sizeof(output_active))) {
+        output_rejected = true;
+        xSemaphoreGive(xSemaphore);
+        esp_hid_device_disconnect();
+        break;
+      }
+      memcpy(output_active, bd_addr, sizeof(output_active));
+      output_rejected = false;
+      output_auth_error = -1;
+#endif
       connected = true;
       xSemaphoreGive(xSemaphore);
       // restart send_task
@@ -1001,6 +1094,9 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
       esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
       xSemaphoreTake(xSemaphore, portMAX_DELAY);
       connected = false;
+#ifdef UARTSWITCHCON_PHONE
+      memset(output_active, 0, sizeof(output_active));
+#endif
       xSemaphoreGive(xSemaphore);
       break;
     case ESP_HIDD_CONN_STATE_DISCONNECTING:
@@ -1231,6 +1327,11 @@ static void esp_bt_gap_cb(esp_bt_gap_cb_event_t event,
                  param->auth_cmpl.device_name);
         esp_log_buffer_hex(SPP_TAG, param->auth_cmpl.bda, ESP_BD_ADDR_LEN);
       } else {
+#ifdef UARTSWITCHCON_PHONE
+        xSemaphoreTake(xSemaphore, portMAX_DELAY);
+        output_auth_error = param->auth_cmpl.stat;
+        xSemaphoreGive(xSemaphore);
+#endif
         ESP_LOGE(SPP_TAG, "authentication failed, status:%d",
                  param->auth_cmpl.stat);
       }

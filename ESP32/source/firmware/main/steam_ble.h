@@ -46,6 +46,12 @@ int steam_battery_percent(void);
 void steam_gyro_aim_settings(uint8_t settings[2]);
 esp_err_t steam_set_gyro_aim(uint8_t gain, uint8_t invert);
 
+enum { STEAM_CUE_MACRO = 1, STEAM_CUE_PROFILE = 2, STEAM_CUE_MODE = 4,
+       STEAM_CUE_READY = 8, STEAM_CUE_BUTTON = 16 };
+bool steam_event_cue(unsigned event);
+void steam_get_qol(uint8_t config[2]);
+esp_err_t steam_set_qol(const uint8_t config[2]);
+esp_err_t steam_zero_gyro(void);
 void steam_init(void);
 bool steam_has_peer(void);
 bool steam_reconnect_paused(void);
