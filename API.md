@@ -122,3 +122,7 @@ connect to devices. Command 25 returns the most recent scan entries as
 32-byte records. Each record contains six address bytes in displayed
 order, one signed RSSI byte, and a 25-byte null-terminated name field.
 The list is limited to 24 unique addresses.
+
+Addressed Steam pairing (command 0 with a six-byte address) saves the target
+for reconnect and can open a fresh discovery result directly. Status exposes
+the saved address as `steam_saved_address`.
