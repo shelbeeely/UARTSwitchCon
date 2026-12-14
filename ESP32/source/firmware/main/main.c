@@ -343,7 +343,7 @@ static void uart_task() {
 #endif
 
     if (len > 0) {
-      ESP_LOGI("uart in", "length: %d - %X", len, uart_data[0]);
+      ESP_LOGD("uart in", "length: %d - %X", len, uart_data[0]);
       // Packet length is supposed to be 9 bytes
       // Sometimes, however, two packets can be combined due to the nature of
       // uart_read_bytes. Theoretically, I could have my own ISR for UART
@@ -718,14 +718,14 @@ static void uart_task() {
     // uart_write_bytes(UART_NUM, buffer, 10);
     vTaskDelay(15);
     if (but1_send || but2_send || but3_send)
-      ESP_LOGI("debug", "but1: %d, but2: %d, but3: %d\n", but1_send, but2_send,
+      ESP_LOGD("debug", "but1: %d, but2: %d, but3: %d\n", but1_send, but2_send,
                but3_send);
 
     if ((lx_send != 128 && lx_send != 127) ||
         (ly_send != 128 && ly_send != 127) ||
         (cx_send != 128 && cx_send != 127) ||
         (cy_send != 128 && cy_send != 127))
-      ESP_LOGI("debug", "lx: %d, ly: %d, cx: %d, cy: %d\n", lx_send, ly_send,
+      ESP_LOGD("debug", "lx: %d, ly: %d, cx: %d, cy: %d\n", lx_send, ly_send,
                cx_send, cy_send);
 #ifdef UARTSWITCHCON_PHONE
     if (expired && !received) uart_state = serial_state;
@@ -1088,7 +1088,7 @@ void intr_data_cb(uint8_t report_id, uint16_t len, uint8_t* p_data) {
   // Length seems to be quite important here, as the length of [49]
   // Is used for many replies, as well.
   //デバッグ用の受信データ表示 ( GT: Displaying received data for debugging )
-  esp_log_buffer_hex(TAG, p_data, len);
+  ESP_LOG_BUFFER_HEX_LEVEL(TAG, p_data, len, ESP_LOG_DEBUG);
   //必要であればコメントアウト外しても良いかも ( GT: You may uncomment if necessary )
   
   //if (len == 49) {
