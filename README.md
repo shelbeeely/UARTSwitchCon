@@ -1,8 +1,13 @@
-# UARTSwitchCon for PiShock 2023
+# PadPatch for PiShock 2023
 
-Repurpose the PiShock 2023 as a wireless Nintendo Switch Pro Controller.
-Use the onboard web controller for touch input, physical gamepads exposed
-by the phone's browser, and timed cheat sequences.
+PadPatch bridges the original Steam Controller to a Nintendo Switch using
+PiShock 2023 hardware. It also supports browser and UART input.
+
+The firmware targets the original ESP32 with Bluetooth Classic for the
+Switch link and BLE for the Steam Controller link. BLE-only chips such as
+the ESP32-C3 and ESP32-S3 cannot run this bridge. The installer and GPIO
+assignments are for PiShock 2023. Other classic ESP32 boards need a board
+port.
 
 - [Install PiShock firmware](https://shelbeeely.github.io/UARTSwitchCon/)
 - [PiShock setup, pairing, recovery, and OTA updates](ESP32/README.md)

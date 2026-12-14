@@ -1,4 +1,7 @@
-# PiShock 2023 setup
+# PadPatch setup on PiShock 2023
+
+PadPatch targets the PiShock 2023 ESP32-WROOM-32D. The controller bridge
+requires both Bluetooth Classic and BLE.
 
 The PiShock's USB-C port uses a CH340G bridge for flashing and serial input.
 GPIO2 drives the status LED, which blinks while waiting for a Switch connection

@@ -1,4 +1,4 @@
-# PiShock firmware maintenance
+# PadPatch firmware maintenance
 
 The PiShock's primary job is to bridge an original Steam Controller to a
 Nintendo Switch. A firmware release must preserve simultaneous connections,
