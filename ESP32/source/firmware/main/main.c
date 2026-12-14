@@ -173,6 +173,7 @@ void send_byte(uint8_t data) {
 
 #ifdef UARTSWITCHCON_PHONE
 static bool phone_reports_enabled;
+static bool switch_connecting;
 static uint8_t output_hosts[2][6], output_active[6];
 static const uint8_t empty_host[6] = {0};
 static unsigned output_selected;
@@ -261,6 +262,13 @@ bool phone_switch_connected(void) {
   return active;
 }
 
+bool phone_switch_link_busy(void) {
+  xSemaphoreTake(xSemaphore, portMAX_DELAY);
+  const bool busy = connected || switch_connecting;
+  xSemaphoreGive(xSemaphore);
+  return busy;
+}
+
 esp_err_t phone_pair_switch(void) {
   phone_select_host(0);
   if (phone_switch_connected()) return esp_bt_hid_device_disconnect();
@@ -314,6 +322,7 @@ static void uart_task() {
   bool phone_active = false;
   TickType_t last_input = 0;
   State_t serial_state = OUT_OF_SYNC;
+  uint8_t last_phone_frame[7] = {0};
 #endif
   ESP_LOGI("hi", "Hi from core %d!. uart_task\n", xPortGetCoreID());
   // uart_flush(UART_NUM);
@@ -325,11 +334,17 @@ static void uart_task() {
     bool expired = phone_active &&
         (xTaskGetTickCount() - last_input >= pdMS_TO_TICKS(350));
     if (received || expired) {
+      const bool phone_active_before = phone_active;
       if (!phone_active) serial_state = uart_state;
       phone_active = received;
       phone_reports_enabled = true;
       last_input = xTaskGetTickCount();
-      // Pro Controller web inputs use the exact button mapping.
+      if (received && phone_active_before && !memcmp(input, last_phone_frame, sizeof(input))) {
+        vTaskDelay(pdMS_TO_TICKS(15));
+        continue;
+      }
+      memcpy(last_phone_frame, input, sizeof(input));
+      // Pro Controller phone and Steam inputs use the exact button mapping.
       uart_state = CONTROLLER_TYPE == PRO_CON ? CHOCO_SYNCED : SYNCED;
       memcpy(uart_data, input, sizeof(input));
       uart_data[7] = 0;
@@ -998,13 +1013,15 @@ static uint8_t hid_descriptor[] = {
 };
 int hid_descriptor_len = sizeof(hid_descriptor);
 
+static TaskHandle_t report_task;
+
 // sending bluetooth values every 15ms
 void send_task(void* pvParameters) {
   const char* TAG = "send_task";
   ESP_LOGI(TAG, "Sending hid reports on core %d\n", xPortGetCoreID());
   while (1) {
     if (connected) send_buttons();
-    else vTaskDelay(pdMS_TO_TICKS(15));
+    else ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
   }
 }
 
@@ -1037,6 +1054,7 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
 
       xSemaphoreTake(xSemaphore, portMAX_DELAY);
 #ifdef UARTSWITCHCON_PHONE
+      switch_connecting = false;
       if (output_selected && memcmp(bd_addr, output_hosts[output_selected - 1], sizeof(output_active))) {
         output_rejected = true;
         xSemaphoreGive(xSemaphore);
@@ -1049,9 +1067,15 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
 #endif
       connected = true;
       xSemaphoreGive(xSemaphore);
+      if (report_task) xTaskNotifyGive(report_task);
       break;
     case ESP_HIDD_CONN_STATE_CONNECTING:
       ESP_LOGI(TAG, "connecting");
+#ifdef UARTSWITCHCON_PHONE
+      xSemaphoreTake(xSemaphore, portMAX_DELAY);
+      switch_connecting = true;
+      xSemaphoreGive(xSemaphore);
+#endif
       break;
     case ESP_HIDD_CONN_STATE_DISCONNECTED:
 #ifdef UARTSWITCHCON_PHONE
@@ -1066,6 +1090,7 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
       xSemaphoreTake(xSemaphore, portMAX_DELAY);
       connected = false;
 #ifdef UARTSWITCHCON_PHONE
+      switch_connecting = false;
       memset(output_active, 0, sizeof(output_active));
 #endif
       xSemaphoreGive(xSemaphore);
@@ -1308,8 +1333,6 @@ void app_main() {
     //dummy[2] += (0x3 << 1);
   }
   uart_init();
-  xTaskCreatePinnedToCore(uart_task, "uart_task", 2048, NULL, 1, &ButtonsHandle,
-                          1);
 #ifdef LED_GPIO
   // flash LED
   vTaskDelay(100);
@@ -1328,6 +1351,7 @@ void app_main() {
   static esp_bt_cod_t class;
 
   xSemaphore = xSemaphoreCreateMutex();
+  ESP_ERROR_CHECK(xSemaphore ? ESP_OK : ESP_ERR_NO_MEM);
 
 #ifdef LED_GPIO
   gpio_config_t io_conf;
@@ -1393,12 +1417,12 @@ void app_main() {
   ESP_LOGI(TAG, "setting hid device class");
 
   ESP_ERROR_CHECK(esp_bt_hid_device_register_callback(hidd_event));
-  ESP_ERROR_CHECK(esp_bt_hid_device_init());
 
   // Keep this task across reconnects. Deleting it while it holds the input
   // mutex can leave the Bluetooth callback and report loop blocked forever.
   ESP_ERROR_CHECK(xTaskCreatePinnedToCore(send_task, "send_task", 2048, NULL, 2,
-                                        NULL, 0) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+                                        &report_task, 0) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+  ESP_ERROR_CHECK(esp_bt_hid_device_init());
 
 #ifdef UARTSWITCHCON_PHONE
   steam_init();
@@ -1415,6 +1439,8 @@ void app_main() {
     xTaskCreate(pairing_button_task, "pair_button", 2048, NULL, 1, NULL);
   }
 #endif
+  ESP_ERROR_CHECK(xTaskCreatePinnedToCore(uart_task, "uart_task", 2048, NULL, 1,
+                                        &ButtonsHandle, 1) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
   // esp_bt_hid_device_connect
   // start blinking
 #ifdef LED_GPIO

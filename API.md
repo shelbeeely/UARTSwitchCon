@@ -249,3 +249,22 @@ advertised IPv4 address with the local HTTP API above.
 `GET /espnow` returns `enabled` and the latest send result. Send an ASCII
 `1` or `0` to `POST /espnow` with the management header to toggle it.
 An `ESP_OK` send result means the driver accepted the broadcast.
+
+### Phoneless play and timed standby
+
+Send an empty `POST /phoneless` to turn off Wi-Fi, the web server, Tailscale,
+and ESP-NOW for the session. Steam BLE and Switch Classic Bluetooth stay active.
+Use the management header `X-UARTSwitchCon: 1`.
+
+Send the literal body `standby` to also allow deep sleep. This requires a saved
+Steam Controller with auto-reconnect enabled and a confirmed firmware image.
+The initial idle window is 75 seconds. A timer wakes the ESP32 after 10
+seconds of deep sleep and gives Bluetooth at least 20 seconds to look for
+the saved controller and accept a Switch connection. A live or connecting
+controller link keeps the PiShock awake. If the first attempt misses the
+controller, leave it advertising for the next scan window.
+
+Press reset or power-cycle to restore web access. During phoneless play
+`/status` is unavailable over Wi-Fi. The browser controller starts disabled
+on each page load. Third-party clients can still send input to `POST /input`
+while Wi-Fi is available.

@@ -11,6 +11,10 @@
 #include "esp_app_desc.h"
 #include "esp_image_format.h"
 #include "esp_system.h"
+#include "esp_sleep.h"
+#include "esp_attr.h"
+#include "esp_bt.h"
+#include "esp_bt_main.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "microlink.h"
@@ -315,9 +319,11 @@ static esp_err_t restore_profile(const uint8_t *data, size_t size) {
 }
 
 static TimerHandle_t reconnect_timer;
+static httpd_handle_t controller_server;
 static char hostname[24] = "uartswitchcon";
 
 bool phone_switch_connected(void);
+bool phone_switch_link_busy(void);
 void phone_load_hosts(void);
 void phone_output_status(uint8_t slots[2][6], uint8_t active[6], unsigned *selected,
                          int *auth_error, bool *rejected);
@@ -339,7 +345,36 @@ static bool read_body(httpd_req_t *req, void *body, size_t size) {
 
 static SemaphoreHandle_t tunnel_lock;
 static bool tunnel_enabled;
-static bool phoneless_requested;
+static bool phoneless_requested, standby_requested;
+static RTC_DATA_ATTR bool standby_session;
+
+static void timed_standby(void) {
+  const bool timer_wake = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER;
+  const TickType_t idle_window = pdMS_TO_TICKS(timer_wake ? 20000 : 75000);
+  TickType_t last_active = xTaskGetTickCount();
+  for (;;) {
+    const TickType_t now = xTaskGetTickCount();
+    const char *steam = steam_status();
+    if (phone_switch_link_busy() || !steam_has_peer() || steam_reconnect_paused() ||
+        !strcmp(steam, "starting") || !strcmp(steam, "connecting") ||
+        !strcmp(steam, "configuring") || !strcmp(steam, "ready")) {
+      last_active = now;
+    } else if (now - last_active >= idle_window && strcmp(steam, "reconnecting")) {
+      if (esp_sleep_enable_timer_wakeup(10000000ULL) != ESP_OK) return;
+      if (esp_bluedroid_disable() != ESP_OK) return;
+      if (esp_bt_controller_disable() != ESP_OK) esp_restart();
+      standby_session = true;
+      esp_deep_sleep_start();
+    }
+    vTaskDelay(pdMS_TO_TICKS(250));
+  }
+}
+
+static void standby_worker(void *unused) {
+  (void)unused;
+  timed_standby();
+  vTaskDelete(NULL);
+}
 static bool espnow_requested;
 static esp_err_t espnow_status;
 static uint32_t tunnel_ip;
@@ -459,6 +494,7 @@ static void tunnel_worker(void *arg) {
   for (;;) {
     xSemaphoreTake(tunnel_lock, portMAX_DELAY);
     const bool phoneless = phoneless_requested;
+    const bool standby = standby_requested;
     const bool beacon = espnow_requested && !phoneless;
     const bool enabled = tunnel_enabled && !phoneless;
     xSemaphoreGive(tunnel_lock);
@@ -558,7 +594,19 @@ static void tunnel_worker(void *arg) {
     if (phoneless && !node) {
       const esp_err_t stopped = esp_wifi_stop();
       if (stopped == ESP_OK) {
-        if (discovery_running) mdns_free();
+        if (discovery_running) {
+          mdns_free();
+          discovery_running = false;
+        }
+        xTimerStop(reconnect_timer, portMAX_DELAY);
+        esp_wifi_deinit();
+        if (httpd_stop(controller_server) == ESP_OK) {
+          if (standby) timed_standby();
+          vTaskDelete(NULL);
+          return;
+        }
+        ESP_LOGW("phoneless", "Could not release the HTTP server");
+        if (standby) timed_standby();
         vTaskSuspend(NULL);
       }
       state = "Could not stop Wi-Fi for phoneless play";
@@ -1331,13 +1379,27 @@ static esp_err_t espnow_discovery(httpd_req_t *req) {
 }
 
 static esp_err_t enter_phoneless_mode(httpd_req_t *req) {
-  if (!management_request(req) || req->content_len || !tunnel_task || firmware_trial()) {
+  if (!management_request(req) || !tunnel_task || firmware_trial()) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
         "Phoneless play unavailable during an unconfirmed OTA trial");
+  }
+  xSemaphoreTake(tunnel_lock, portMAX_DELAY);
+  const bool already_requested = phoneless_requested;
+  xSemaphoreGive(tunnel_lock);
+  if (already_requested) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Phoneless play already requested");
+  char mode[7];
+  const bool standby = req->content_len != 0;
+  if (standby && (req->content_len != sizeof(mode) ||
+      !read_body(req, (uint8_t *)mode, sizeof(mode)) || memcmp(mode, "standby", sizeof(mode)))) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid phoneless mode");
+  }
+  if (standby && (!steam_has_peer() || steam_reconnect_paused())) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Remember a Steam Controller and enable reconnect first");
   }
   const esp_err_t response = httpd_resp_send(req, "", 0);
   if (response != ESP_OK) return response;
   xSemaphoreTake(tunnel_lock, portMAX_DELAY);
+  standby_requested = standby;
   phoneless_requested = true;
   xSemaphoreGive(tunnel_lock);
   xTaskNotifyGive(tunnel_task);
@@ -1348,13 +1410,19 @@ void phone_start(void) {
   input_queue = xQueueCreate(1, 7);
   input_lock = xSemaphoreCreateMutex();
   profile_lock = xSemaphoreCreateMutex();
-  update_lock = xSemaphoreCreateMutex();
+  if (!input_queue || !input_lock || !profile_lock) return;
   load_macros(steam_profile(), macros);
-  reconnect_timer = xTimerCreate("join-wifi", pdMS_TO_TICKS(4000), pdFALSE, NULL, reconnect);
-  if (!input_queue || !input_lock || !profile_lock || !update_lock || !reconnect_timer) return;
   load_shortcut();
   phone_load_hosts();
   xTaskCreate(profile_worker, "profile_cycle", 4096, NULL, 3, &profile_worker_handle);
+  if (standby_session && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER) {
+    xTaskCreate(standby_worker, "standby", 3072, NULL, 2, NULL);
+    return;
+  }
+  standby_session = false;
+  update_lock = xSemaphoreCreateMutex();
+  reconnect_timer = xTimerCreate("join-wifi", pdMS_TO_TICKS(4000), pdFALSE, NULL, reconnect);
+  if (!update_lock || !reconnect_timer) return;
   ESP_ERROR_CHECK(esp_netif_init());
   ESP_ERROR_CHECK(esp_event_loop_create_default());
   sta_netif = esp_netif_create_default_wifi_sta();
@@ -1389,6 +1457,7 @@ void phone_start(void) {
   http.recv_wait_timeout = 1;
   http.send_wait_timeout = 1;
   ESP_ERROR_CHECK(httpd_start(&server, &http));
+  controller_server = server;
   const httpd_uri_t page = {.uri = "/", .method = HTTP_GET, .handler = show_controller};
   const httpd_uri_t input = {.uri = "/input", .method = HTTP_POST, .handler = receive_input};
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &page));
