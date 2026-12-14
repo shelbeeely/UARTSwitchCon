@@ -34,6 +34,7 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
 # CONFIG_ML_OTA_ROLLBACK is not set
 
 # Preserve both Bluetooth stacks. Trim fixed Wi-Fi RX allocations instead.
-CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
-CONFIG_ESP_WIFI_RX_BA_WIN=6
+# Four static RX buffers need RX aggregation disabled on this target.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+# CONFIG_ESP_WIFI_AMPDU_RX_ENABLED is not set
 CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
