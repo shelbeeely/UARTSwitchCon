@@ -337,7 +337,7 @@ static SemaphoreHandle_t tunnel_lock;
 static bool tunnel_enabled;
 static uint32_t tunnel_ip;
 static char tunnel_url[MICROLINK_AUTH_URL_MAX];
-static const char *tunnel_state = "off";
+static char tunnel_state[140] = "off";
 
 static uint32_t request_destination(httpd_req_t *req) {
   struct sockaddr_storage address;
@@ -376,6 +376,7 @@ static bool tunnel_request(uint32_t destination, const char *host) {
 static void tunnel_worker(void *arg) {
   (void)arg;
   microlink_t *node = NULL;
+  char startup_error[140] = "";
   for (;;) {
     xSemaphoreTake(tunnel_lock, portMAX_DELAY);
     const bool enabled = tunnel_enabled;
@@ -384,6 +385,7 @@ static void tunnel_worker(void *arg) {
     uint32_t ip = 0;
     char url[MICROLINK_AUTH_URL_MAX] = "";
     esp_netif_ip_info_t address;
+    if (!enabled) startup_error[0] = 0;
     if (!enabled && node) {
       if (microlink_stop(node) == ESP_OK) {
         microlink_destroy(node);
@@ -392,15 +394,24 @@ static void tunnel_worker(void *arg) {
         state = "stopping";
       }
     } else if (enabled) {
-      if (!node && esp_netif_get_ip_info(sta_netif, &address) == ESP_OK && address.ip.addr) {
+      if (!node && !startup_error[0] && esp_netif_get_ip_info(sta_netif, &address) == ESP_OK && address.ip.addr) {
         microlink_config_t config = {.device_name = hostname};
+        const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+        const unsigned free_before = heap_caps_get_free_size(caps);
+        const unsigned largest_before = heap_caps_get_largest_free_block(caps);
         node = microlink_init(&config);
-        if (!node || microlink_start(node) != ESP_OK) {
+        const esp_err_t result = node ? microlink_start(node) : ESP_OK;
+        if (!node || result != ESP_OK) {
+          snprintf(startup_error, sizeof(startup_error),
+              "Tailscale %s failed (%s). Before startup: %u B free, %u B largest block. Disable and re-enable to retry.",
+              node ? "task startup" : "initialization",
+              node ? esp_err_to_name(result) : "no context",
+              free_before, largest_before);
           if (node) microlink_destroy(node);
           node = NULL;
-          state = "start failed";
         }
       }
+      if (startup_error[0]) state = startup_error;
       if (node) {
         switch (microlink_get_state(node)) {
           case ML_STATE_CONNECTED:
@@ -419,10 +430,10 @@ static void tunnel_worker(void *arg) {
     }
     xSemaphoreTake(tunnel_lock, portMAX_DELAY);
     tunnel_ip = ip;
-    tunnel_state = state;
+    snprintf(tunnel_state, sizeof(tunnel_state), "%s", state);
     memcpy(tunnel_url, url, sizeof(url));
     xSemaphoreGive(tunnel_lock);
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(!enabled && !node ? 60000 : 2000));
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(!node && (!enabled || startup_error[0]) ? 60000 : 2000));
   }
 }
 
@@ -479,7 +490,7 @@ static esp_err_t tunnel_control(httpd_req_t *req) {
     return httpd_resp_send(req, "", 0);
   }
   const bool remote = tailnet_destination(request_destination(req));
-  char response[MICROLINK_AUTH_URL_MAX + 64], ip[16] = "";
+  char response[MICROLINK_AUTH_URL_MAX + sizeof(tunnel_state) + 24], ip[16] = "";
   xSemaphoreTake(tunnel_lock, portMAX_DELAY);
   if (tunnel_ip) microlink_ip_to_str(tunnel_ip, ip);
   snprintf(response, sizeof(response), "%u\n%s\n%s\n%s",
