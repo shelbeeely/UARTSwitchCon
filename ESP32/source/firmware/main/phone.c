@@ -191,6 +191,16 @@ static uint32_t read_chord(const uint8_t *bytes) {
   return bytes[0] | ((uint32_t)bytes[1] << 8) | ((uint32_t)bytes[2] << 16);
 }
 
+static void profile_worker(void *unused);
+
+static bool ensure_profile_worker(void) {
+  xSemaphoreTake(input_lock, portMAX_DELAY);
+  const bool ready = profile_worker_handle ||
+      xTaskCreate(profile_worker, "profile_cycle", 4096, NULL, 3, &profile_worker_handle) == pdPASS;
+  xSemaphoreGive(input_lock);
+  return ready;
+}
+
 static void load_shortcut(void) {
   nvs_handle_t handle;
   if (nvs_open("steam_chime", NVS_READONLY, &handle) != ESP_OK) return;
@@ -207,6 +217,7 @@ static esp_err_t save_shortcut(const uint8_t config[4]) {
   const uint32_t chord = read_chord(config + 1);
   if ((config[0] & ~15) || chord > PHYSICAL_MASK || chord == CANCEL_CHORD || chord == OUTPUT_HOST_CHORD ||
       (chord && !(chord & (chord - 1)))) return ESP_ERR_INVALID_ARG;
+  if (chord && config[0] && !ensure_profile_worker()) return ESP_ERR_NO_MEM;
   nvs_handle_t handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
@@ -768,7 +779,7 @@ bool phone_read(uint8_t input[7]) {
   host_switch_held = host_chord;
   const bool host_switch = host_chord && host_switched;
   const bool cancel = (pressed & CANCEL_CHORD) == CANCEL_CHORD;
-  const bool cycle = profile_chord && pressed == profile_chord && enabled_profiles;
+  const bool cycle = profile_worker_handle && profile_chord && pressed == profile_chord && enabled_profiles;
   static bool cycle_held;
   if (cancel) {
     clear_sequence();
@@ -1354,7 +1365,7 @@ void phone_start(void) {
   if (!input_queue || !input_lock || !profile_lock || !update_lock || !reconnect_timer) return;
   load_shortcut();
   phone_load_hosts();
-  xTaskCreate(profile_worker, "profile_cycle", 4096, NULL, 3, &profile_worker_handle);
+  if (profile_chord && enabled_profiles) ensure_profile_worker();
   ESP_ERROR_CHECK(esp_netif_init());
   ESP_ERROR_CHECK(esp_event_loop_create_default());
   sta_netif = esp_netif_create_default_wifi_sta();
