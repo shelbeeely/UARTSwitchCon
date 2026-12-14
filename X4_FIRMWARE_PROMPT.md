@@ -30,9 +30,12 @@ Cheats is the default view. Choose Vice City or San Andreas, then
 browse or search its delimited catalog and pin favorites. Cache
 downloaded catalogs locally so browsing does not require the PiShock
 to be awake. Show the name and complete button sequence before running.
-Use the exact button bits and timing rules in API.md. Preserve repeats,
-insert neutral phases between presses, and send the entire sequence
-as one 0x11 request so PiShock controls timing. Map Back to cancel when
+For built-in cheats, derive the 16-byte reference from the raw catalog
+record exactly as specified by ESPNOW_REMOTE_PROTOCOL.md. Cache the game
+ID and reference with each favorite. Send opcode 0x18 with the game ID
+and reference, letting PiShock resolve the current cheat and handle timing.
+If PiShock returns 404, refresh and ask the user to reselect. Reserve 0x11
+for explicitly selected custom sequences. Map Back to cancel when
 a sequence is active. Show queued, playing, complete, offline, and
 unknown outcome based on acknowledged responses and device status.
 Never claim the game activated a cheat solely from device feedback.
