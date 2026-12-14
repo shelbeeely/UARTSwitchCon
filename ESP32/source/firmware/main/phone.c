@@ -339,16 +339,35 @@ static uint32_t tunnel_ip;
 static char tunnel_url[MICROLINK_AUTH_URL_MAX];
 static const char *tunnel_state = "off";
 
-static bool tunnel_request(httpd_req_t *req, const char *host) {
-  struct sockaddr_in destination;
-  socklen_t size = sizeof(destination);
-  if (!tunnel_lock || getsockname(httpd_req_to_sockfd(req),
-      (struct sockaddr *)&destination, &size) != 0 ||
-      destination.sin_family != AF_INET) return false;
+static uint32_t request_destination(httpd_req_t *req) {
+  struct sockaddr_storage address;
+  socklen_t size = sizeof(address);
+  if (getsockname(httpd_req_to_sockfd(req), (struct sockaddr *)&address, &size) != 0) return 0;
+  if (address.ss_family == AF_INET)
+    return ntohl(((struct sockaddr_in *)&address)->sin_addr.s_addr);
+#if CONFIG_LWIP_IPV6
+  if (address.ss_family == AF_INET6) {
+    const struct in6_addr *ip = &((struct sockaddr_in6 *)&address)->sin6_addr;
+    if (IN6_IS_ADDR_V4MAPPED(ip)) {
+      uint32_t ipv4;
+      memcpy(&ipv4, &ip->s6_addr[12], sizeof(ipv4));
+      return ntohl(ipv4);
+    }
+  }
+#endif
+  return 0;
+}
+
+static bool tailnet_destination(uint32_t ip) {
+  return (ip & UINT32_C(0xffc00000)) == UINT32_C(0x64400000);
+}
+
+static bool tunnel_request(uint32_t destination, const char *host) {
+  if (!tunnel_lock || !destination) return false;
   xSemaphoreTake(tunnel_lock, portMAX_DELAY);
   const uint32_t ip = tunnel_enabled ? tunnel_ip : 0;
   xSemaphoreGive(tunnel_lock);
-  if (!ip || ntohl(destination.sin_addr.s_addr) != ip) return false;
+  if (destination != ip) return false;
   char address[16];
   microlink_ip_to_str(ip, address);
   return !strcmp(address, host);
@@ -414,7 +433,8 @@ static bool local_request(httpd_req_t *req) {
   if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) {
     return false;
   }
-  if (tunnel_request(req, host)) return true;
+  const uint32_t destination = request_destination(req);
+  if (tailnet_destination(destination)) return tunnel_request(destination, host);
   char name[32];
   snprintf(name, sizeof(name), "%s.local", hostname);
   if (!strcmp(host, name) || !strcmp(host, "192.168.4.1")) return true;
@@ -458,9 +478,7 @@ static esp_err_t tunnel_control(httpd_req_t *req) {
     xTaskNotifyGive(tunnel_task);
     return httpd_resp_send(req, "", 0);
   }
-  char host[48] = "";
-  httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host));
-  const bool remote = tunnel_request(req, host);
+  const bool remote = tailnet_destination(request_destination(req));
   char response[MICROLINK_AUTH_URL_MAX + 64], ip[16] = "";
   xSemaphoreTake(tunnel_lock, portMAX_DELAY);
   if (tunnel_ip) microlink_ip_to_str(tunnel_ip, ip);
