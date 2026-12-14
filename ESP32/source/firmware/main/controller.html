@@ -336,6 +336,8 @@
   <button type="button" data-view="setup" aria-pressed="false">Device</button>
 </nav>
 <section id="play" class="view" aria-label="Switch controller">
+<details id="virtual-controller">
+<summary>On-screen controller</summary>
 <div class="controller-options">
 <label class="layout-label">Layout
   <select id="controller-layout">
@@ -383,6 +385,8 @@
   <button data-shared="32">Capture</button><button data-shared="16">Home</button>
 </div>
 </div>
+  <button class="release" id="release">Release all</button>
+</details>
 <details id="play-actions" open hidden>
 <summary>Game controls</summary>
 <dl class="game-actions" id="play-action-list"></dl>
@@ -390,8 +394,7 @@
 <div class="play-footer">
 <button type="button" id="phoneless-play">Phoneless play</button>
 <p id="phoneless-status" role="status" hidden></p>
-  <p role="status" id="status">Touch a button to send input.</p>
-  <button class="release" id="release">Release all</button>
+  <p role="status" id="status"></p>
 </div>
 <details>
 <summary>Physical gamepad</summary>
@@ -837,6 +840,15 @@ function releaseAll() {
   render();
   send();
 }
+const virtualController = document.querySelector('#virtual-controller');
+virtualController.addEventListener('toggle', () => {
+  if (!virtualController.open && (held.size || activeSticks.size)) {
+    held.clear();
+    resetSticks();
+    render();
+    send();
+  }
+});
 for (const button of buttons) {
   button.setAttribute('aria-pressed', 'false');
   button.addEventListener('pointerdown', event => {
