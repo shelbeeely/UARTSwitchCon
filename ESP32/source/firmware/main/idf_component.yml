@@ -1,3 +1,4 @@
 dependencies:
   idf: ">=5.5.2,<5.6"
   espressif/mdns: "1.8.2"
+  camm2325/microlink: "2.3.0"
