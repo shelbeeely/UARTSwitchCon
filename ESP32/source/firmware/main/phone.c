@@ -6,6 +6,7 @@
 #include "esp_netif.h"
 #include "esp_http_server.h"
 #include "esp_wifi.h"
+#include "esp_now.h"
 #include "esp_ota_ops.h"
 #include "esp_app_desc.h"
 #include "esp_image_format.h"
@@ -337,6 +338,8 @@ static bool read_body(httpd_req_t *req, void *body, size_t size) {
 static SemaphoreHandle_t tunnel_lock;
 static bool tunnel_enabled;
 static bool phoneless_requested;
+static bool espnow_requested;
+static esp_err_t espnow_status;
 static uint32_t tunnel_ip;
 static char tunnel_url[MICROLINK_AUTH_URL_MAX];
 static char tunnel_state[220] = "off";
@@ -415,9 +418,37 @@ static void log_tailnet_heap(const char *stage) {
       (unsigned)heap_caps_get_largest_free_block(caps));
 }
 
+static const uint8_t broadcast_address[6] = {255, 255, 255, 255, 255, 255};
+
+static esp_err_t send_discovery_beacon(bool *initialized) {
+  if (!*initialized) {
+    esp_err_t result = esp_now_init();
+    if (result != ESP_OK) return result;
+    esp_now_peer_info_t peer = {.ifidx = WIFI_IF_STA};
+    memcpy(peer.peer_addr, broadcast_address, sizeof(peer.peer_addr));
+    result = esp_now_add_peer(&peer);
+    if (result != ESP_OK) {
+      esp_now_deinit();
+      return result;
+    }
+    *initialized = true;
+  }
+
+  uint8_t packet[10] = {'U', 'S', 'C', 'N', 1};
+  wifi_second_chan_t secondary;
+  const esp_err_t channel = esp_wifi_get_channel(&packet[5], &secondary);
+  if (channel != ESP_OK) return channel;
+  esp_netif_ip_info_t address;
+  if (home_wifi_ready() && esp_netif_get_ip_info(sta_netif, &address) == ESP_OK)
+    memcpy(&packet[6], &address.ip.addr, 4);
+  return esp_now_send(broadcast_address, packet, sizeof(packet));
+}
+
 static void tunnel_worker(void *arg) {
   (void)arg;
   microlink_t *node = NULL;
+  bool espnow_initialized = false;
+  TickType_t last_beacon = 0;
   char startup_error[220] = "";
   unsigned heap_with_local_services = 0;
   unsigned heap_after_init = 0;
@@ -426,6 +457,7 @@ static void tunnel_worker(void *arg) {
   for (;;) {
     xSemaphoreTake(tunnel_lock, portMAX_DELAY);
     const bool phoneless = phoneless_requested;
+    const bool beacon = espnow_requested && !phoneless;
     const bool enabled = tunnel_enabled && !phoneless;
     xSemaphoreGive(tunnel_lock);
     const char *state = enabled ? "waiting for Wi-Fi" : "off";
@@ -495,6 +527,18 @@ static void tunnel_worker(void *arg) {
         }
       }
     }
+    if (!beacon && espnow_initialized) {
+      esp_now_deinit();
+      espnow_initialized = false;
+    } else if (beacon && (!last_beacon ||
+               xTaskGetTickCount() - last_beacon >= pdMS_TO_TICKS(3000))) {
+      last_beacon = xTaskGetTickCount();
+      const esp_err_t result = send_discovery_beacon(&espnow_initialized);
+      xSemaphoreTake(tunnel_lock, portMAX_DELAY);
+      espnow_status = result;
+      xSemaphoreGive(tunnel_lock);
+    }
+    if (!beacon) last_beacon = 0;
     if (phoneless && !node) {
       const esp_err_t stopped = esp_wifi_stop();
       if (stopped == ESP_OK) {
@@ -511,7 +555,7 @@ static void tunnel_worker(void *arg) {
     snprintf(tunnel_state, sizeof(tunnel_state), "%s", state);
     memcpy(tunnel_url, url, sizeof(url));
     xSemaphoreGive(tunnel_lock);
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(!phoneless && !node && !local_services_reduced && (!enabled || startup_error[0]) ? 60000 : 2000));
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(beacon ? 3000 : (!phoneless && !node && !local_services_reduced && (!enabled || startup_error[0]) ? 60000 : 2000)));
   }
 }
 
@@ -829,6 +873,7 @@ static esp_err_t api_info(httpd_req_t *req) {
       "\"pair\":\"/pair\","
       "\"wifi\":\"/wifi\","
       "\"tailnet\":\"/tailnet\","
+      "\"espnow\":\"/espnow\","
       "\"firmware\":\"/update\","
       "\"firmware_keep\":\"/keep-firmware\","
       "\"firmware_rollback\":\"/rollback\","
@@ -1242,6 +1287,31 @@ static void firmware_trial_timer(void *unused) {
   vTaskDelete(NULL);
 }
 
+static esp_err_t espnow_discovery(httpd_req_t *req) {
+  if (!tunnel_task || !local_request(req))
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "ESP-NOW unavailable");
+  if (req->method == HTTP_POST) {
+    char value;
+    if (!management_request(req) || req->content_len != 1 ||
+        !read_body(req, &value, 1) || (value != '0' && value != '1'))
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Send 0 or 1");
+    xSemaphoreTake(tunnel_lock, portMAX_DELAY);
+    espnow_status = ESP_OK;
+    espnow_requested = value == '1';
+    xSemaphoreGive(tunnel_lock);
+    xTaskNotifyGive(tunnel_task);
+    return httpd_resp_send(req, "", 0);
+  }
+  char response[96];
+  xSemaphoreTake(tunnel_lock, portMAX_DELAY);
+  snprintf(response, sizeof(response), "{\"enabled\":%s,\"result\":\"%s\"}",
+       espnow_requested ? "true" : "false", esp_err_to_name(espnow_status));
+  xSemaphoreGive(tunnel_lock);
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
+}
+
 static esp_err_t enter_phoneless_mode(httpd_req_t *req) {
   if (!management_request(req) || req->content_len || !tunnel_task || firmware_trial()) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
@@ -1297,7 +1367,7 @@ void phone_start(void) {
   httpd_handle_t server = NULL;
   httpd_config_t http = HTTPD_DEFAULT_CONFIG();
   http.stack_size = 6144;
-  http.max_uri_handlers = 16;
+  http.max_uri_handlers = 18;
   http.recv_wait_timeout = 1;
   http.send_wait_timeout = 1;
   ESP_ERROR_CHECK(httpd_start(&server, &http));
@@ -1350,6 +1420,10 @@ void phone_start(void) {
       ESP_ERROR_CHECK(httpd_register_uri_handler(server, &set));
       const httpd_uri_t phoneless = {.uri = "/phoneless", .method = HTTP_POST, .handler = enter_phoneless_mode};
       ESP_ERROR_CHECK(httpd_register_uri_handler(server, &phoneless));
+      const httpd_uri_t espnow_get = {.uri = "/espnow", .method = HTTP_GET, .handler = espnow_discovery};
+      const httpd_uri_t espnow_set = {.uri = "/espnow", .method = HTTP_POST, .handler = espnow_discovery};
+      ESP_ERROR_CHECK(httpd_register_uri_handler(server, &espnow_get));
+      ESP_ERROR_CHECK(httpd_register_uri_handler(server, &espnow_set));
     }
   }
   if (firmware_trial() && esp_ota_check_rollback_is_possible())
