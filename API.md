@@ -24,6 +24,8 @@ the frame. The Switch and individual games provide their own feedback.
 | `POST /pair` | Enter pairing, or disconnect the current Switch so it can pair again. Empty body |
 | `POST /wifi` | Save or forget a Wi-Fi network. The prior LAN connection may drop |
 | `POST /update` | Write an OTA-capable PiShock app image, verify it, and reboot into it |
+| `POST /keep-firmware` | Confirm the running OTA trial. Empty body |
+| `POST /rollback` | Reboot into the previous compatible firmware slot. Empty body |
 
 ## Input frame
 
@@ -58,6 +60,41 @@ Send `X-UARTSwitchCon: 1` with `/sequence`, `/pair`, `/steam`, `/wifi`, and `/up
 - **Firmware:** Send the OTA-enabled PiShock `OpenSwitchPad.bin` bytes. Use
   the app image from the same build as its manifest. A successful response
   precedes a reboot. Check `/status` after reconnect to confirm the installed version.
+
+## Agent OTA workflow
+
+1. Read `GET /api/v1` and `GET /status`. Verify that the device is
+   `pishock-2023`. Record its current version. If a trial is pending, resolve
+   it before uploading another image.
+2. Use `OpenSwitchPad.bin` from a trusted PiShock build. The expected version
+   is `pishock-ota-` followed by the 12-character revision from its manifest.
+   Upload the app binary directly, with Content-Length. The installer ZIP,
+   bootloader, and merged flash images are different files.
+3. Poll status after reboot. Verify the expected version and check the
+   Bluetooth connections and any other required functionality. While a
+   compatible previous slot is available, an unconfirmed trial rolls back
+   after three minutes. If the upload response is lost, check status before
+   retrying.
+4. Send an empty `POST /keep-firmware` to confirm the trial after verification,
+   then check that `firmware_trial` is false. To revert instead, send an
+   empty `POST /rollback` when `firmware_rollback` is true. This reboots
+   into the previous image. Verify its version after reconnecting.
+
+All three OTA POSTs require `X-UARTSwitchCon: 1`. For example:
+
+```sh
+base=http://192.168.4.1
+curl --fail --max-time 5 "$base/api/v1"
+curl --fail --max-time 5 "$base/status"
+curl --fail --max-time 180 -H 'X-UARTSwitchCon: 1' \
+  -H 'Content-Type: application/octet-stream' \
+  --data-binary @OpenSwitchPad.bin "$base/update"
+# After reboot and verification:
+curl --fail --max-time 5 -H 'X-UARTSwitchCon: 1' -d '' "$base/keep-firmware"
+```
+
+For runtime memory diagnostics, `/status` includes `heap_internal_free`,
+`heap_internal_largest`, and `heap_internal_minimum` in bytes.
 
 ## Example
 
