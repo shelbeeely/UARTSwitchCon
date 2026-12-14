@@ -388,6 +388,8 @@
 <dl class="game-actions" id="play-action-list"></dl>
 </details>
 <div class="play-footer">
+<button type="button" id="phoneless-play">Phoneless play</button>
+<p id="phoneless-status" role="status" hidden></p>
   <p role="status" id="status">Touch a button to send input.</p>
   <button class="release" id="release">Release all</button>
 </div>
@@ -3100,6 +3102,24 @@ document.addEventListener('visibilitychange', () => {
   else if (!updatingFirmware && !statusPollPending) updateSettings();
 });
 setInterval(() => { if (held.size || activeSticks.size || gamepadEnabled) send(); }, 100);
+const phonelessButton = document.querySelector('#phoneless-play');
+const phonelessStatus = document.querySelector('#phoneless-status');
+phonelessButton.addEventListener('click', async () => {
+  if (!confirm('Turn off Wi-Fi and Tailscale for this session? Steam Controller and Switch Bluetooth stay on. Reset the PiShock to bring Wi-Fi back.')) return;
+  phonelessButton.disabled = true;
+  phonelessStatus.hidden = false;
+  try {
+    const response = await fetch('/phoneless', {
+      method: 'POST', headers: {'X-UARTSwitchCon': '1'}, signal: AbortSignal.timeout(4000),
+    });
+    if (!response.ok) throw new Error(await response.text());
+    releaseAll();
+    phonelessStatus.textContent = 'Switching to phoneless play. Reset the PiShock to restore Wi-Fi.';
+  } catch (error) {
+    phonelessStatus.textContent = error.message;
+    phonelessButton.disabled = false;
+  }
+});
 const tailnetDetails = document.querySelector('#tailnet-settings');
 const tailnetToggle = document.querySelector('#tailnet-toggle');
 const tailnetState = document.querySelector('#tailnet-state');
