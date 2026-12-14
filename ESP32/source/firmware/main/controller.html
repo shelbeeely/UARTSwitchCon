@@ -428,6 +428,11 @@ a plus sign for chords, and @ for milliseconds.</p>
 </form>
 <p>After it joins, reconnect your phone to home Wi-Fi and open the address shown above.
 The UARTSwitchCon hotspot is still available for setup and recovery.</p>
+</details><details id="tailnet-settings"><summary>Tailscale (experimental)</summary>
+<p id="tailnet-state" role="status"></p>
+<button id="tailnet-toggle" type="button" disabled>Enable Tailscale</button>
+<p><a id="tailnet-login" hidden target="_blank" rel="noopener noreferrer">Sign in to Tailscale</a></p>
+<p><a id="tailnet-address" hidden></a></p>
 </details></section><section id="setup-updates" data-category-panel="updates" aria-label="Updates" hidden><details>
 <summary>Firmware updates</summary>
 <p id="firmware-installed"></p>
@@ -3029,5 +3034,52 @@ document.querySelector('#release').addEventListener('click', releaseAll);
 window.addEventListener('blur', releaseAll);
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
 setInterval(() => { if (held.size || activeSticks.size || gamepadEnabled) send(); }, 100);
+const tailnetDetails = document.querySelector('#tailnet-settings');
+const tailnetToggle = document.querySelector('#tailnet-toggle');
+const tailnetState = document.querySelector('#tailnet-state');
+const tailnetLogin = document.querySelector('#tailnet-login');
+const tailnetAddress = document.querySelector('#tailnet-address');
+let tailnetEnabled = false;
+let tailnetChanging = false;
+async function refreshTailnet() {
+  if (!tailnetDetails.open || tailnetChanging) return;
+  try {
+    const response = await fetch('/tailnet', {cache: 'no-store', signal: AbortSignal.timeout(2500)});
+    if (!response.ok) throw new Error('Status unavailable');
+    const [enabled, state, address, login] = (await response.text()).split('\n');
+    tailnetEnabled = enabled === '1';
+    tailnetToggle.textContent = tailnetEnabled ? 'Disable Tailscale' : 'Enable Tailscale';
+    tailnetState.textContent = state;
+    tailnetLogin.hidden = !login?.startsWith('https://login.tailscale.com/');
+    if (!tailnetLogin.hidden) tailnetLogin.href = login;
+    tailnetAddress.hidden = !/^100\.(?:\d{1,3}\.){2}\d{1,3}$/.test(address);
+    if (!tailnetAddress.hidden) {
+      tailnetAddress.href = 'http://' + address;
+      tailnetAddress.textContent = address;
+    }
+    tailnetToggle.disabled = false;
+  } catch {
+    tailnetState.textContent = 'Tailscale status unavailable';
+    tailnetToggle.disabled = true;
+  }
+}
+tailnetDetails.addEventListener('toggle', refreshTailnet);
+setInterval(refreshTailnet, 3000);
+tailnetToggle.addEventListener('click', async () => {
+  tailnetChanging = true;
+  tailnetToggle.disabled = true;
+  try {
+    const response = await fetch('/tailnet', {
+      method: 'POST', body: tailnetEnabled ? '0' : '1',
+      headers: {'X-UARTSwitchCon': '1'}, signal: AbortSignal.timeout(4000),
+    });
+    if (!response.ok) throw new Error('Settings could not be saved');
+    tailnetState.textContent = 'Applying settings…';
+  } catch {
+    tailnetState.textContent = 'Tailscale change could not be confirmed';
+  } finally {
+    tailnetChanging = false;
+  }
+});
 </script>
 </html>
