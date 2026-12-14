@@ -26,14 +26,13 @@ device’s web UI. This leaves its existing bootloader and working app slot
 in place. Bluetooth pairing and boot behavior on an existing PiShock
 require hardware verification.
 
-In **Device → Updates → Firmware updates**, choose **Keep this version**
-after testing both Bluetooth links. A pending trial with a usable previous
-slot rolls back after three minutes. If the trial fails before the dashboard
-loads, press SW1 with SW2 released to let the rollback-capable bootloader
-try the prior slot. **Restore previous firmware** is also available while
-a compatible image remains in the other slot. Each new install replaces
-that slot. For USB recovery, use the saved working firmware artifact and
-the installer instructions above.
+In **Device → Updates → Firmware updates**, upload the recovery build's
+`OpenSwitchPad.bin` or choose **Restore previous firmware** if the desired
+image is already in the other slot. Current builds keep the selected
+firmware without a confirmation deadline. Each OTA upload replaces the
+inactive slot. Keep your recovery binary outside the PiShock. If the web UI
+is unreachable after reset, use USB recovery with the matching installer
+files. See the [recovery build and hardware checklist](MAINTAINING.md).
 
 ## Connect from your phone
 
@@ -129,8 +128,8 @@ internet connection, choose an already downloaded OTA-capable
 reboots.
 
 The updater validates the app and writes the inactive slot before selecting
-it. The bootloader can return to the previous app if a pending update resets
-before the web server initializes. Use firmware from this project on a
+it. Current builds disable automatic rollback. The web UI can manually restore
+a compatible previous image. Use firmware from this project on a
 trusted local network. This build checks the ESP image and project metadata.
 
 ### Update cheat lists independently
