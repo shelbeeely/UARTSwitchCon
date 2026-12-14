@@ -492,7 +492,19 @@ static void tunnel_worker(void *arg) {
         microlink_config_t config = {.device_name = hostname};
         const unsigned free_before = heap_caps_get_free_size(caps);
         log_tailnet_heap("before MicroLink init");
+        // Keep one contiguous region clear while MicroLink allocates its
+        // context and queues. Release it before FreeRTOS creates the tasks.
+        const size_t task_reserve_bytes = 34 * 1024;
+        void *task_reserve = heap_caps_malloc(task_reserve_bytes, caps);
+        const bool reserved = task_reserve != NULL;
         node = microlink_init(&config);
+        heap_caps_free(task_reserve);
+        if (!node && reserved) {
+          // Some layouts need the region for the context itself.
+          node = microlink_init(&config);
+        }
+        ESP_LOGI("tailnet", "Contiguous task reserve: %s",
+                 reserved ? "available before init" : "unavailable before init");
         heap_after_init = heap_caps_get_free_size(caps);
         log_tailnet_heap("after MicroLink init");
         const unsigned largest_after_init = heap_caps_get_largest_free_block(caps);
