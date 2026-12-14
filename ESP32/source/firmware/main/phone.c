@@ -11,6 +11,7 @@
 #include "esp_image_format.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "microlink.h"
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
@@ -407,6 +408,13 @@ static bool home_wifi_ready(void) {
       esp_netif_get_ip_info(sta_netif, &address) == ESP_OK && address.ip.addr;
 }
 
+static void log_tailnet_heap(const char *stage) {
+  const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  ESP_LOGI("tailnet", "%s: %u B free, %u B largest block", stage,
+      (unsigned)heap_caps_get_free_size(caps),
+      (unsigned)heap_caps_get_largest_free_block(caps));
+}
+
 static void tunnel_worker(void *arg) {
   (void)arg;
   microlink_t *node = NULL;
@@ -436,6 +444,7 @@ static void tunnel_worker(void *arg) {
     } else if (online) {
       if (!node && !startup_error[0]) {
         heap_with_local_services = heap_caps_get_free_size(caps);
+        log_tailnet_heap("before stopping local services");
         const esp_err_t reduced = reduce_local_services();
         if (reduced != ESP_OK) {
           snprintf(startup_error, sizeof(startup_error),
@@ -449,9 +458,12 @@ static void tunnel_worker(void *arg) {
         microlink_config_t config = {.device_name = hostname};
         const unsigned free_before = heap_caps_get_free_size(caps);
         const unsigned largest_before = heap_caps_get_largest_free_block(caps);
+        log_tailnet_heap("before MicroLink init");
         node = microlink_init(&config);
         heap_after_init = heap_caps_get_free_size(caps);
+        log_tailnet_heap("after MicroLink init");
         const esp_err_t result = node ? microlink_start(node) : ESP_OK;
+        if (node) log_tailnet_heap("after MicroLink task startup");
         if (!node || result != ESP_OK) {
           snprintf(startup_error, sizeof(startup_error),
               "Tailscale %s failed (%s). Free RAM: local services %u B, paused %u B, after init %u B. Largest block before init %u B. Disable and re-enable to retry.",
@@ -494,6 +506,7 @@ static void tunnel_worker(void *arg) {
     if (!phoneless && restore_services && local_services_reduced && restore_local_services())
       local_services_reduced = false;
     xSemaphoreTake(tunnel_lock, portMAX_DELAY);
+    if (strcmp(tunnel_state, state) && (ip || url[0])) log_tailnet_heap(state);
     tunnel_ip = ip;
     snprintf(tunnel_state, sizeof(tunnel_state), "%s", state);
     memcpy(tunnel_url, url, sizeof(url));
