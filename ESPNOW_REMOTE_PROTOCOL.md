@@ -100,19 +100,43 @@ its cheat. Use the same validators and controller actions as the HTTP API.
 | 0x02 | Empty | UTF-8 JSON device status, same public fields as HTTP status |
 | 0x03 | One-byte game (1 Vice City, 2 San Andreas), 32-bit file offset | Up to 1,024 raw UTF-8 catalog bytes. Short page marks EOF. |
 | 0x10 | Existing 3- or 7-byte HTTP input frame | Accepted controller state |
-| 0x11 | Existing sequence payload, up to 5,120 bytes | Sequence scheduled, using the same timing limits as HTTP |
+| 0x11 | Existing sequence payload, up to 5,120 bytes | Schedule a custom sequence, using the same timing limits as HTTP |
 | 0x12 | Empty | Cancel playback and release remote input |
 | 0x13 | Existing Steam command bytes | Same result or binary data as HTTP Steam command |
 | 0x14 | Empty | Start Switch pairing |
 | 0x15 | Existing HTTP Wi-Fi configuration bytes | Save Wi-Fi, then apply after response. Link may change channels. |
 | 0x16 | ASCII 0 or 1 | Disable or enable Tailscale |
 | 0x17 | Empty | Tailnet status with private sign-in URL omitted |
+| 0x18 | One-byte game followed by a 16-byte cheat reference | Run a catalog cheat on the PiShock |
 | 0x20 | 32-bit binary length and 32-byte SHA-256 digest | Allocate inactive OTA slot and return an opaque eight-byte upload ID |
 | 0x21 | Upload ID, 32-bit byte offset, up to 1,024 binary bytes | Next accepted offset as a 32-bit integer |
 | 0x22 | Upload ID | Verify full digest and firmware image, mark trial boot and reboot |
 | 0x23 | Upload ID | Abort upload and release its slot writer |
 | 0x24 | Empty | Confirm OTA trial |
 | 0x25 | Empty | Roll back to previous compatible slot |
+
+### Catalog references
+
+Opcode 0x18 is the normal command for built-in cheats. Its 18-byte
+application request is the opcode, one game byte, and one 16-byte
+reference. The ESP-NOW frame adds the existing session and authentication
+fields. Compute the reference as the first 16 bytes of SHA-256 over
+ASCII `USCR1 cheat`, one zero byte, the game byte (1 or 2), and the
+exact UTF-8 bytes of the catalog record served by 0x03. A record is a
+nonblank line of the raw catalog without its LF delimiter or the CR in
+CRLF. For an unterminated last line, use all its bytes. Do not trim,
+normalize, or hash display text. Reassemble catalog pages before parsing
+lines or decoding UTF-8. Save the game and reference for each favorite.
+
+The PiShock resolves the reference against its current catalog, parses
+the record using the same button and timing rules as the dashboard, and
+schedules the sequence through the existing playback engine. A reference
+survives reordering and unrelated catalog edits. Editing that record
+changes its reference. Return 404 if the reference is absent and 409
+if playback is busy. The X4 refreshes the catalog on 404 and asks the
+user to reselect. Never automatically substitute a similarly named cheat
+or fall back to the cached button sequence. Opcode 0x11 remains available
+for custom sequences that have no PiShock catalog entry.
 
 Provision remotes with explicit owner-controlled permissions for gameplay,
 settings, and firmware. Default to gameplay access. Apply permissions to
@@ -128,7 +152,7 @@ success merely from receiving a radio ACK.
 ## First interoperability test
 
 Validate a pairing, read device status, download a catalog, trigger a known
-single-player cheat with 0x11, and query status after the sequence finishes.
+single-player cheat by reference with 0x18, and query status after the sequence finishes.
 Run the X4 without joining an access point. Repeat with a lost ACK and
 confirm one playback. Then test revocation, channel change, both Bluetooth
 links, and OTA rollback. Until those results exist, report the feature as
