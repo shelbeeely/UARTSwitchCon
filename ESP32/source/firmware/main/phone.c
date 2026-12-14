@@ -337,7 +337,7 @@ static SemaphoreHandle_t tunnel_lock;
 static bool tunnel_enabled;
 static uint32_t tunnel_ip;
 static char tunnel_url[MICROLINK_AUTH_URL_MAX];
-static char tunnel_state[140] = "off";
+static char tunnel_state[220] = "off";
 
 static uint32_t request_destination(httpd_req_t *req) {
   struct sockaddr_storage address;
@@ -409,7 +409,10 @@ static bool home_wifi_ready(void) {
 static void tunnel_worker(void *arg) {
   (void)arg;
   microlink_t *node = NULL;
-  char startup_error[140] = "";
+  char startup_error[220] = "";
+  unsigned heap_with_local_services = 0;
+  unsigned heap_after_init = 0;
+  const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
   bool local_services_reduced = false;
   for (;;) {
     xSemaphoreTake(tunnel_lock, portMAX_DELAY);
@@ -430,6 +433,7 @@ static void tunnel_worker(void *arg) {
       }
     } else if (online) {
       if (!node && !startup_error[0]) {
+        heap_with_local_services = heap_caps_get_free_size(caps);
         const esp_err_t reduced = reduce_local_services();
         if (reduced != ESP_OK) {
           snprintf(startup_error, sizeof(startup_error),
@@ -441,17 +445,17 @@ static void tunnel_worker(void *arg) {
       }
       if (!node && !startup_error[0] && home_wifi_ready()) {
         microlink_config_t config = {.device_name = hostname};
-        const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
         const unsigned free_before = heap_caps_get_free_size(caps);
         const unsigned largest_before = heap_caps_get_largest_free_block(caps);
         node = microlink_init(&config);
+        heap_after_init = heap_caps_get_free_size(caps);
         const esp_err_t result = node ? microlink_start(node) : ESP_OK;
         if (!node || result != ESP_OK) {
           snprintf(startup_error, sizeof(startup_error),
-              "Tailscale %s failed (%s). Before startup: %u B free, %u B largest block. Disable and re-enable to retry.",
+              "Tailscale %s failed (%s). Free RAM: local services %u B, paused %u B, after init %u B. Largest block before init %u B. Disable and re-enable to retry.",
               node ? "task startup" : "initialization",
               node ? esp_err_to_name(result) : "no context",
-              free_before, largest_before);
+              heap_with_local_services, free_before, heap_after_init, largest_before);
           if (node) microlink_destroy(node);
           node = NULL;
         }
