@@ -70,15 +70,17 @@ Send `X-UARTSwitchCon: 1` with `/sequence`, `/pair`, `/steam`, `/wifi`, and `/up
    is `pishock-ota-` followed by the 12-character revision from its manifest.
    Upload the app binary directly, with Content-Length. The installer ZIP,
    bootloader, and merged flash images are different files.
-3. Poll status after reboot. Verify the expected version and check the
-   Bluetooth connections and any other required functionality. While a
-   compatible previous slot is available, an unconfirmed trial rolls back
-   after three minutes. If the upload response is lost, check status before
-   retrying.
-4. Send an empty `POST /keep-firmware` to confirm the trial after verification,
-   then check that `firmware_trial` is false. To revert instead, send an
-   empty `POST /rollback` when `firmware_rollback` is true. This reboots
-   into the previous image. Verify its version after reconnecting.
+3. Poll status after reboot. Verify the expected version and check both
+   Bluetooth connections. The new firmware stays selected across reboots
+   without a confirmation deadline. If the upload response is lost, check
+   status before retrying.
+4. To restore the previous version, send an empty `POST /rollback` when
+   `firmware_rollback` is true. Verify its version after reconnecting.
+
+Current builds disable automatic rollback in the bootloader and confirm any
+pending image early when upgrading from a build with rollback enabled.
+`POST /keep-firmware` remains available for older clients. If a new image
+cannot reach startup or serve the web UI, use the USB installer to recover.
 
 All three OTA POSTs require `X-UARTSwitchCon: 1`. For example:
 
@@ -89,8 +91,8 @@ curl --fail --max-time 5 "$base/status"
 curl --fail --max-time 180 -H 'X-UARTSwitchCon: 1' \
   -H 'Content-Type: application/octet-stream' \
   --data-binary @OpenSwitchPad.bin "$base/update"
-# After reboot and verification:
-curl --fail --max-time 5 -H 'X-UARTSwitchCon: 1' -d '' "$base/keep-firmware"
+# After reboot:
+curl --fail --max-time 5 "$base/status"
 ```
 
 For runtime memory diagnostics, `/status` includes `heap_internal_free`,
@@ -220,8 +222,7 @@ four newline-separated fields: enabled (0 or 1), state, numeric IPv4
 address, and the sign-in URL. The last field is available via local Wi-Fi
 only. POST an ASCII `1` or `0` with the management header to enable or
 disable. The choice persists across reboot. Allow time for the tunnel to
-reconnect after an OTA reboot before checking status and confirming the
-trial. Use local Wi-Fi recovery if the tunnel fails to come back.
+reconnect after an OTA reboot before checking status. Use local Wi-Fi recovery if the tunnel fails to come back.
 
 ## ESP-NOW discovery
 

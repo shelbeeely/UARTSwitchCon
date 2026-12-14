@@ -195,6 +195,16 @@ static uint32_t read_chord(const uint8_t *bytes) {
   return bytes[0] | ((uint32_t)bytes[1] << 8) | ((uint32_t)bytes[2] << 16);
 }
 
+static void profile_worker(void *unused);
+
+static bool ensure_profile_worker(void) {
+  xSemaphoreTake(input_lock, portMAX_DELAY);
+  const bool ready = profile_worker_handle ||
+      xTaskCreate(profile_worker, "profile_cycle", 4096, NULL, 3, &profile_worker_handle) == pdPASS;
+  xSemaphoreGive(input_lock);
+  return ready;
+}
+
 static void load_shortcut(void) {
   nvs_handle_t handle;
   if (nvs_open("steam_chime", NVS_READONLY, &handle) != ESP_OK) return;
@@ -211,6 +221,7 @@ static esp_err_t save_shortcut(const uint8_t config[4]) {
   const uint32_t chord = read_chord(config + 1);
   if ((config[0] & ~15) || chord > PHYSICAL_MASK || chord == CANCEL_CHORD || chord == OUTPUT_HOST_CHORD ||
       (chord && !(chord & (chord - 1)))) return ESP_ERR_INVALID_ARG;
+  if (chord && config[0] && !ensure_profile_worker()) return ESP_ERR_NO_MEM;
   nvs_handle_t handle;
   esp_err_t result = nvs_open("steam_chime", NVS_READWRITE, &handle);
   if (result != ESP_OK) return result;
@@ -816,7 +827,7 @@ bool phone_read(uint8_t input[7]) {
   host_switch_held = host_chord;
   const bool host_switch = host_chord && host_switched;
   const bool cancel = (pressed & CANCEL_CHORD) == CANCEL_CHORD;
-  const bool cycle = profile_chord && pressed == profile_chord && enabled_profiles;
+  const bool cycle = profile_worker_handle && profile_chord && pressed == profile_chord && enabled_profiles;
   static bool cycle_held;
   if (cancel) {
     clear_sequence();
@@ -1343,16 +1354,6 @@ static esp_err_t rollback_firmware(httpd_req_t *req) {
   return ESP_OK;
 }
 
-static void firmware_trial_timer(void *unused) {
-  (void)unused;
-  vTaskDelay(pdMS_TO_TICKS(180000));
-  xSemaphoreTake(update_lock, portMAX_DELAY);
-  if (firmware_trial() && esp_ota_check_rollback_is_possible())
-    esp_ota_mark_app_invalid_rollback_and_reboot();
-  xSemaphoreGive(update_lock);
-  vTaskDelete(NULL);
-}
-
 static esp_err_t espnow_discovery(httpd_req_t *req) {
   if (!tunnel_task || !local_request(req))
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "ESP-NOW unavailable");
@@ -1414,7 +1415,7 @@ void phone_start(void) {
   load_macros(steam_profile(), macros);
   load_shortcut();
   phone_load_hosts();
-  xTaskCreate(profile_worker, "profile_cycle", 4096, NULL, 3, &profile_worker_handle);
+  if (profile_chord && enabled_profiles) ensure_profile_worker();
   if (standby_session && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER) {
     xTaskCreate(standby_worker, "standby", 3072, NULL, 2, NULL);
     return;
@@ -1513,7 +1514,5 @@ void phone_start(void) {
       ESP_ERROR_CHECK(httpd_register_uri_handler(server, &espnow_set));
     }
   }
-  if (firmware_trial() && esp_ota_check_rollback_is_possible())
-    xTaskCreate(firmware_trial_timer, "ota_trial", 3072, NULL, 2, NULL);
 }
 #endif

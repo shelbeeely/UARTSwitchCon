@@ -16,6 +16,7 @@
 #include "driver/uart.h"
 #include "esp_bt.h"
 #include "esp_mac.h"
+#include "esp_ota_ops.h"
 #include "esp_random.h"
 #include "esp_bt_device.h"
 #include "esp_bt_main.h"
@@ -117,7 +118,6 @@ typedef enum {
 
 uart_config_t uart_config;
 
-QueueHandle_t uart_queue;
 
 #define BUF_SIZE (256)
 
@@ -153,8 +153,8 @@ void uart_init() {
   uart_param_config(UART_NUM, &uart_config);
   uart_set_pin(UART_NUM, UART_TXD_PIN, UART_RXD_PIN, UART_PIN_NO_CHANGE,
                UART_PIN_NO_CHANGE);
-  ESP_ERROR_CHECK(uart_driver_install(UART_NUM, BUF_SIZE * 2, BUF_SIZE * 2, 10,
-                                      &uart_queue, 0));
+  ESP_ERROR_CHECK(uart_driver_install(UART_NUM, BUF_SIZE * 2, BUF_SIZE * 2, 0,
+                                      NULL, 0));
 
   uart_data = (uint8_t*)malloc(BUF_SIZE);
 }
@@ -1324,6 +1324,16 @@ static void esp_bt_gap_cb(esp_bt_gap_cb_event_t event,
   }
 }
 void app_main() {
+#ifdef UARTSWITCHCON_PHONE
+  // An OTA upgrade from an older build can leave this image pending under
+  // the installed bootloader. Confirm before initializing any peripherals.
+  esp_ota_img_states_t image_state;
+  if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &image_state) == ESP_OK &&
+      image_state == ESP_OTA_IMG_PENDING_VERIFY) {
+    const esp_err_t result = esp_ota_mark_app_valid_cancel_rollback();
+    if (result != ESP_OK) ESP_LOGE("ota", "Could not confirm running image: %s", esp_err_to_name(result));
+  }
+#endif
   // SNES Contoller reading init
   // spi_init();
   // xTaskCreatePinnedToCore(get_buttons, "gbuttons", 2048, NULL, 1,
