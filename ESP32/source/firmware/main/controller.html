@@ -481,6 +481,10 @@ a plus sign for chords, and @ for milliseconds.</p>
 </form>
 <p>After it joins, reconnect your phone to home Wi-Fi and open the address shown above.
 The UARTSwitchCon hotspot is available for setup and recovery when Tailscale is off or home Wi-Fi is down.</p>
+</details><details id="espnow-settings"><summary>ESP-NOW discovery</summary>
+<p>Broadcast this PiShock’s address for nearby remotes. Broadcasting turns off at reboot or during phoneless play.</p>
+<button id="espnow-toggle" type="button" disabled>Enable ESP-NOW broadcast</button>
+<p id="espnow-status" role="status"></p>
 </details><details id="tailnet-settings"><summary>Tailscale (experimental)</summary>
 <p>Use the numeric home Wi-Fi address during setup. The setup hotspot and .local discovery pause while Tailscale starts.</p>
 <p id="tailnet-state" role="status"></p>
@@ -3118,6 +3122,41 @@ phonelessButton.addEventListener('click', async () => {
   } catch (error) {
     phonelessStatus.textContent = error.message;
     phonelessButton.disabled = false;
+  }
+});
+const espnowSettings = document.querySelector('#espnow-settings');
+const espnowToggle = document.querySelector('#espnow-toggle');
+const espnowStatus = document.querySelector('#espnow-status');
+let espnowEnabled = false;
+async function refreshEspnow() {
+  if (!espnowSettings.open) return;
+  espnowToggle.disabled = true;
+  try {
+    const response = await fetch('/espnow', {cache: 'no-store', signal: AbortSignal.timeout(3000)});
+    if (!response.ok) throw new Error(await response.text());
+    const status = await response.json();
+    espnowEnabled = status.enabled;
+    espnowToggle.textContent = (espnowEnabled ? 'Disable' : 'Enable') + ' ESP-NOW broadcast';
+    espnowStatus.textContent = status.result === 'ESP_OK'
+      ? (espnowEnabled ? 'Broadcast enabled' : 'Broadcast off') : status.result;
+    espnowToggle.disabled = false;
+  } catch {
+    espnowStatus.textContent = 'ESP-NOW status unavailable';
+  }
+}
+espnowSettings.addEventListener('toggle', refreshEspnow);
+espnowToggle.addEventListener('click', async () => {
+  espnowToggle.disabled = true;
+  try {
+    const response = await fetch('/espnow', {
+      method: 'POST', headers: {'X-UARTSwitchCon': '1'},
+      body: espnowEnabled ? '0' : '1', signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) throw new Error(await response.text());
+    await refreshEspnow();
+  } catch {
+    espnowStatus.textContent = 'Could not change ESP-NOW broadcast';
+    espnowToggle.disabled = false;
   }
 });
 const tailnetDetails = document.querySelector('#tailnet-settings');
