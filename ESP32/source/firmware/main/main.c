@@ -73,7 +73,6 @@ SemaphoreHandle_t spiSemaphore;
 bool connected = false;
 int paired = 0;
 TaskHandle_t ButtonsHandle = NULL;
-TaskHandle_t SendingHandle = NULL;
 #ifdef LED_GPIO
 TaskHandle_t BlinkHandle = NULL;
 #endif
@@ -1004,7 +1003,8 @@ void send_task(void* pvParameters) {
   const char* TAG = "send_task";
   ESP_LOGI(TAG, "Sending hid reports on core %d\n", xPortGetCoreID());
   while (1) {
-    send_buttons();
+    if (connected) send_buttons();
+    else vTaskDelay(pdMS_TO_TICKS(15));
   }
 }
 
@@ -1049,13 +1049,6 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
 #endif
       connected = true;
       xSemaphoreGive(xSemaphore);
-      // restart send_task
-      if (SendingHandle != NULL) {
-        vTaskDelete(SendingHandle);
-        SendingHandle = NULL;
-      }
-      xTaskCreatePinnedToCore(send_task, "send_task", 2048, NULL, 2,
-                              &SendingHandle, 0);
       break;
     case ESP_HIDD_CONN_STATE_CONNECTING:
       ESP_LOGI(TAG, "connecting");
@@ -1402,8 +1395,10 @@ void app_main() {
   ESP_ERROR_CHECK(esp_bt_hid_device_register_callback(hidd_event));
   ESP_ERROR_CHECK(esp_bt_hid_device_init());
 
-  //xTaskCreatePinnedToCore(send_task, "send_task", 2048, NULL, 2,
-  //                            &SendingHandle, 0);
+  // Keep this task across reconnects. Deleting it while it holds the input
+  // mutex can leave the Bluetooth callback and report loop blocked forever.
+  ESP_ERROR_CHECK(xTaskCreatePinnedToCore(send_task, "send_task", 2048, NULL, 2,
+                                        NULL, 0) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 
 #ifdef UARTSWITCHCON_PHONE
   steam_init();
