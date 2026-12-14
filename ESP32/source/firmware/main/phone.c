@@ -373,10 +373,44 @@ static bool tunnel_request(uint32_t destination, const char *host) {
   return !strcmp(address, host);
 }
 
+static bool discovery_running;
+
+static void start_discovery(void) {
+  if (discovery_running || mdns_init() != ESP_OK) return;
+  discovery_running = true;
+  mdns_hostname_set(hostname);
+  mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
+  mdns_service_add(NULL, "_uartswitchcon", "_tcp", 80, NULL, 0);
+}
+
+static esp_err_t reduce_local_services(void) {
+  const esp_err_t result = esp_wifi_set_mode(WIFI_MODE_STA);
+  if (result != ESP_OK) return result;
+  if (discovery_running) {
+    mdns_free();
+    discovery_running = false;
+  }
+  return ESP_OK;
+}
+
+static bool restore_local_services(void) {
+  if (esp_wifi_set_mode(WIFI_MODE_APSTA) != ESP_OK) return false;
+  start_discovery();
+  return true;
+}
+
+static bool home_wifi_ready(void) {
+  esp_netif_ip_info_t address;
+  wifi_ap_record_t ap;
+  return esp_wifi_sta_get_ap_info(&ap) == ESP_OK &&
+      esp_netif_get_ip_info(sta_netif, &address) == ESP_OK && address.ip.addr;
+}
+
 static void tunnel_worker(void *arg) {
   (void)arg;
   microlink_t *node = NULL;
   char startup_error[140] = "";
+  bool local_services_reduced = false;
   for (;;) {
     xSemaphoreTake(tunnel_lock, portMAX_DELAY);
     const bool enabled = tunnel_enabled;
@@ -384,17 +418,28 @@ static void tunnel_worker(void *arg) {
     const char *state = enabled ? "waiting for Wi-Fi" : "off";
     uint32_t ip = 0;
     char url[MICROLINK_AUTH_URL_MAX] = "";
-    esp_netif_ip_info_t address;
+    const bool online = enabled && home_wifi_ready();
+    bool restore_services = !online;
     if (!enabled) startup_error[0] = 0;
-    if (!enabled && node) {
+    if (!online && node) {
       if (microlink_stop(node) == ESP_OK) {
         microlink_destroy(node);
         node = NULL;
       } else {
         state = "stopping";
       }
-    } else if (enabled) {
-      if (!node && !startup_error[0] && esp_netif_get_ip_info(sta_netif, &address) == ESP_OK && address.ip.addr) {
+    } else if (online) {
+      if (!node && !startup_error[0]) {
+        const esp_err_t reduced = reduce_local_services();
+        if (reduced != ESP_OK) {
+          snprintf(startup_error, sizeof(startup_error),
+              "Could not pause setup hotspot (%s). Disable and re-enable to retry.",
+              esp_err_to_name(reduced));
+        } else {
+          local_services_reduced = true;
+        }
+      }
+      if (!node && !startup_error[0] && home_wifi_ready()) {
         microlink_config_t config = {.device_name = hostname};
         const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
         const unsigned free_before = heap_caps_get_free_size(caps);
@@ -411,7 +456,11 @@ static void tunnel_worker(void *arg) {
           node = NULL;
         }
       }
-      if (startup_error[0]) state = startup_error;
+      if (startup_error[0]) {
+        state = startup_error;
+        restore_services = true;
+      }
+      if (!node && !home_wifi_ready()) restore_services = true;
       if (node) {
         switch (microlink_get_state(node)) {
           case ML_STATE_CONNECTED:
@@ -422,18 +471,20 @@ static void tunnel_worker(void *arg) {
             microlink_get_auth_url(node, url, sizeof(url));
             state = "sign-in required";
             break;
-          case ML_STATE_AUTH_FAILED: state = "sign-in failed"; break;
-          case ML_STATE_ERROR: state = "connection failed"; break;
+          case ML_STATE_AUTH_FAILED: state = "sign-in failed"; restore_services = true; break;
+          case ML_STATE_ERROR: state = "connection failed"; restore_services = true; break;
           default: state = "connecting"; break;
         }
       }
     }
+    if (restore_services && local_services_reduced && restore_local_services())
+      local_services_reduced = false;
     xSemaphoreTake(tunnel_lock, portMAX_DELAY);
     tunnel_ip = ip;
     snprintf(tunnel_state, sizeof(tunnel_state), "%s", state);
     memcpy(tunnel_url, url, sizeof(url));
     xSemaphoreGive(tunnel_lock);
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(!node && (!enabled || startup_error[0]) ? 60000 : 2000));
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(!node && !local_services_reduced && (!enabled || startup_error[0]) ? 60000 : 2000));
   }
 }
 
@@ -1200,11 +1251,7 @@ void phone_start(void) {
   }
   ESP_ERROR_CHECK(esp_netif_set_hostname(sta_netif, hostname));
   ESP_ERROR_CHECK(esp_wifi_start());
-  if (mdns_init() == ESP_OK) {
-    mdns_hostname_set(hostname);
-    mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
-    mdns_service_add(NULL, "_uartswitchcon", "_tcp", 80, NULL, 0);
-  }
+  start_discovery();
 
   httpd_handle_t server = NULL;
   httpd_config_t http = HTTPD_DEFAULT_CONFIG();
