@@ -34,3 +34,30 @@ pishock_microlink_limit(ML_JSON_BUFFER_SIZE 24576)
 if(NOT microlink_source STREQUAL microlink_original)
     file(WRITE "${microlink_header}" "${microlink_source}")
 endif()
+
+# MicroLink returns ESP_FAIL after rolling back a failed task allocation.
+# Capture the allocation detail before cleanup changes the heap readings.
+set(microlink_impl "${microlink_dir}/src/microlink.c")
+file(READ "${microlink_impl}" microlink_impl_source)
+if(NOT microlink_impl_source MATCHES "char pishock_microlink_task_error")
+    set(task_error_marker [=[            *handles[i] = NULL;]=])
+    string(FIND "${microlink_impl_source}" "${task_error_marker}" task_error_offset)
+    if(task_error_offset LESS 0)
+        message(FATAL_ERROR "MicroLink task creation handler changed; review PiShock diagnostics")
+    endif()
+    string(REPLACE "${task_error_marker}" [=[            *handles[i] = NULL;
+            const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+            snprintf(pishock_microlink_task_error, sizeof(pishock_microlink_task_error),
+                     "%s stack %u B, free %u B, largest %u B", tasks[i].name,
+                     (unsigned)tasks[i].stack, (unsigned)heap_caps_get_free_size(caps),
+                     (unsigned)heap_caps_get_largest_free_block(caps));]=]
+        microlink_impl_source "${microlink_impl_source}")
+    string(REPLACE "esp_err_t microlink_start(microlink_t *ml) {" [=[char pishock_microlink_task_error[96];
+esp_err_t microlink_start(microlink_t *ml) {
+    pishock_microlink_task_error[0] = 0;]=]
+        microlink_impl_source "${microlink_impl_source}")
+    if(NOT microlink_impl_source MATCHES "char pishock_microlink_task_error")
+        message(FATAL_ERROR "MicroLink start signature changed; review PiShock diagnostics")
+    endif()
+    file(WRITE "${microlink_impl}" "${microlink_impl_source}")
+endif()

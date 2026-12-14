@@ -14,6 +14,8 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "microlink.h"
+
+extern char pishock_microlink_task_error[96];
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -342,7 +344,7 @@ static bool espnow_requested;
 static esp_err_t espnow_status;
 static uint32_t tunnel_ip;
 static char tunnel_url[MICROLINK_AUTH_URL_MAX];
-static char tunnel_state[220] = "off";
+static char tunnel_state[320] = "off";
 
 static uint32_t request_destination(httpd_req_t *req) {
   struct sockaddr_storage address;
@@ -449,7 +451,7 @@ static void tunnel_worker(void *arg) {
   microlink_t *node = NULL;
   bool espnow_initialized = false;
   TickType_t last_beacon = 0;
-  char startup_error[220] = "";
+  char startup_error[320] = "";
   unsigned heap_with_local_services = 0;
   unsigned heap_after_init = 0;
   const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
@@ -489,19 +491,21 @@ static void tunnel_worker(void *arg) {
       if (!node && !startup_error[0] && home_wifi_ready()) {
         microlink_config_t config = {.device_name = hostname};
         const unsigned free_before = heap_caps_get_free_size(caps);
-        const unsigned largest_before = heap_caps_get_largest_free_block(caps);
         log_tailnet_heap("before MicroLink init");
         node = microlink_init(&config);
         heap_after_init = heap_caps_get_free_size(caps);
         log_tailnet_heap("after MicroLink init");
+        const unsigned largest_after_init = heap_caps_get_largest_free_block(caps);
         const esp_err_t result = node ? microlink_start(node) : ESP_OK;
         if (node) log_tailnet_heap("after MicroLink task startup");
         if (!node || result != ESP_OK) {
           snprintf(startup_error, sizeof(startup_error),
-              "Tailscale %s failed (%s). Free RAM: local services %u B, paused %u B, after init %u B. Largest block before init %u B. Disable and re-enable to retry.",
+              "Tailscale %s failed (%s). Free RAM: local services %u B, paused %u B, after init %u B. Largest after init %u B. %s%sDisable and re-enable to retry.",
               node ? "task startup" : "initialization",
               node ? esp_err_to_name(result) : "no context",
-              heap_with_local_services, free_before, heap_after_init, largest_before);
+              heap_with_local_services, free_before, heap_after_init, largest_after_init,
+              node ? pishock_microlink_task_error : "",
+              node && pishock_microlink_task_error[0] ? ". " : "");
           if (node) microlink_destroy(node);
           node = NULL;
         }
