@@ -242,6 +242,60 @@
     .category-nav button { text-align: left; padding-inline: .65rem }
     #play .board { max-width: 47rem; margin-inline: auto }
   }
+
+  /* Dashboard controls share the San Andreas palette, including nested views. */
+  :root[data-game-theme="san-andreas"] { --hud-ink-muted: #B8C4AA }
+  :root[data-game-theme="san-andreas"] body::before {
+    background: var(--hud-silhouette);
+    clip-path: polygon(0 100%,0 69%,5% 65%,5% 49%,12% 49%,12% 59%,16% 59%,
+      16% 42%,21% 42%,21% 35%,27% 35%,27% 50%,31% 50%,31% 74%,39% 74%,
+      39% 64%,45% 64%,45% 53%,51% 53%,51% 49%,57% 49%,57% 64%,62% 64%,
+      62% 40%,67% 40%,67% 28%,73% 22%,79% 28%,79% 44%,84% 44%,84% 64%,
+      89% 64%,89% 51%,95% 51%,95% 55%,100% 55%,100% 100%);
+  }
+  :root[data-game-theme="san-andreas"] .local-identity {
+    max-width: 9ch; overflow-wrap: anywhere;
+    font-size: clamp(2rem,4vw,3.65rem);
+    text-shadow: 2px 2px #10130d,-2px -2px #10130d,3px 4px #10130d;
+  }
+  :root[data-game-theme="san-andreas"] .game-rail::after {
+    content: ""; display: block; width: 3.25rem; height: 4px;
+    background: var(--hud-gold-ribbon); margin-top: .75rem;
+  }
+  :root[data-game-theme="san-andreas"] .local-workspace { color: var(--text) }
+  :root[data-game-theme="san-andreas"] .local-workspace :is(h2,h3) {
+    font-family: var(--hud-font-display); font-weight: 900;
+    letter-spacing: .035em; text-transform: uppercase;
+  }
+  :root[data-game-theme="san-andreas"] .local-workspace :is(select,textarea,input:not([type="checkbox"])),
+  :root[data-game-theme="san-andreas"] .local-workspace :is(.link-chip,.host-slots > div) { border-radius: 0 }
+  :root[data-game-theme="san-andreas"] .local-workspace button:not(.stick,.face button) { border-radius: 0 }
+  :root[data-game-theme="san-andreas"] .local-workspace button:not(:disabled):not([aria-pressed="true"],.primary):hover {
+    border-color: var(--hud-ink-muted);
+  }
+  :root[data-game-theme="san-andreas"] .views button { min-height: clamp(44px,5vw,58px); color: var(--hud-ink-muted) }
+  :root[data-game-theme="san-andreas"] .views button[aria-pressed="true"] { color: var(--accent-ink); clip-path: none }
+  :root[data-game-theme="san-andreas"] .category-nav button { border-color: transparent; color: var(--hud-ink-muted) }
+  :root[data-game-theme="san-andreas"] .category-nav button[aria-pressed="true"] {
+    color: var(--accent-ink); clip-path: var(--hud-plate-clip);
+  }
+  :root[data-game-theme="san-andreas"] .connection { background: var(--hud-panel-a); margin-bottom: var(--hud-gap); padding: .35rem .5rem }
+  :root[data-game-theme="san-andreas"] .link-chip { color: var(--hud-ink-muted); background: var(--hud-panel-b) }
+  :root[data-game-theme="san-andreas"] .connection .link-chip[data-state="connected"] { color: var(--connected) }
+  :root[data-game-theme="san-andreas"] .controller-options, :root[data-game-theme="san-andreas"] .play-footer { padding: .45rem .65rem; background: var(--hud-panel-a) }
+  :root[data-game-theme="san-andreas"] .controller-options .layout-label { margin-bottom: 0 }
+  :root[data-game-theme="san-andreas"] .board { border-radius: 0; background: var(--hud-panel-b); box-shadow: none }
+  :root[data-game-theme="san-andreas"] .board :is(.left-bank,.right-bank) { border-radius: 0 }
+  :root[data-game-theme="san-andreas"] .input-monitor > div, :root[data-game-theme="san-andreas"] .game-actions > div { padding: .4rem .55rem; background: var(--hud-panel-a) }
+  :root[data-game-theme="san-andreas"] .input-monitor > div:nth-child(even), :root[data-game-theme="san-andreas"] .game-actions > div:nth-child(even) {
+    background: var(--hud-tab-idle);
+  }
+  :root[data-game-theme="san-andreas"] .local-workspace { scrollbar-width: thin; scrollbar-color: #E5E7E2 var(--hud-panel-a) }
+  @media (max-width: 43rem) {
+    :root[data-game-theme="san-andreas"] .local-identity { max-width: none; overflow-wrap: normal }
+    :root[data-game-theme="san-andreas"] .controller-options { gap: var(--hud-gap) .65rem }
+    :root[data-game-theme="san-andreas"] .controller-options .layout-label { flex-wrap: wrap }
+  }
 </style>
 <main>
 <div class="game-rail">
