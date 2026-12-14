@@ -336,6 +336,8 @@
   <button type="button" data-view="setup" aria-pressed="false">Device</button>
 </nav>
 <section id="play" class="view" aria-label="Switch controller">
+<button type="button" id="toggle-virtual-pad" aria-expanded="false" aria-controls="virtual-pad">Enable browser controller</button>
+<div id="virtual-pad" hidden inert>
 <div class="controller-options">
 <label class="layout-label">Layout
   <select id="controller-layout">
@@ -383,14 +385,16 @@
   <button data-shared="32">Capture</button><button data-shared="16">Home</button>
 </div>
 </div>
+</div>
 <details id="play-actions" open hidden>
 <summary>Game controls</summary>
 <dl class="game-actions" id="play-action-list"></dl>
 </details>
 <div class="play-footer">
 <button type="button" id="phoneless-play">Phoneless play</button>
+<button type="button" id="timed-standby">Phoneless play with timed standby</button>
 <p id="phoneless-status" role="status" hidden></p>
-  <p role="status" id="status">Touch a button to send input.</p>
+  <p role="status" id="status">Browser input is off until enabled.</p>
   <button class="release" id="release">Release all</button>
 </div>
 <details>
@@ -495,7 +499,7 @@ The UARTSwitchCon hotspot is available for setup and recovery when Tailscale is 
 <summary>Firmware updates</summary>
 <p id="firmware-installed"></p>
 <p id="firmware-available"></p>
-<p id="firmware-trial" role="status" hidden>Trial firmware. Test both links and choose Keep this version within three minutes.</p>
+<p id="firmware-trial" role="status" hidden>The bootloader still needs to confirm this version. Choose Keep this version before rebooting.</p>
 <div class="row">
   <button data-firmware-action="keep-firmware" type="button" hidden>Keep this version</button>
   <button data-firmware-action="rollback" type="button" hidden>Restore previous firmware</button>
@@ -741,6 +745,10 @@ The UARTSwitchCon hotspot is available for setup and recovery when Tailscale is 
 <script>
 const held = new Map();
 const status = document.querySelector('#status');
+const virtualPad = document.querySelector('#virtual-pad');
+const virtualPadToggle = document.querySelector('#toggle-virtual-pad');
+let virtualPadEnabled = false;
+let browserInputSent = false;
 let pending;
 let dirty = false;
 const activeSticks = new Map();
@@ -793,9 +801,10 @@ function showInputTest(state) {
     if (inputDetails[index].textContent !== value) inputDetails[index].textContent = value;
   });
 }
-inputTest.addEventListener('toggle', () => { if (inputTest.open) send(); });
+inputTest.addEventListener('toggle', () => { if (inputTest.open) showInputTest(inputFrame()); });
 
-function send() {
+function send(cancelSequence = false) {
+  if (!virtualPadEnabled && !gamepadEnabled && !browserInputSent && !cancelSequence) return;
   dirty = true;
   pending ??= flushInput().finally(() => { pending = undefined; });
   return pending;
@@ -805,6 +814,7 @@ async function flushInput() {
   while (dirty) {
     dirty = false;
     const state = inputFrame();
+    browserInputSent = virtualInputActive();
     try {
       const response = await fetch('/input', {
         method: 'POST', headers: {'Content-Type': 'application/octet-stream'},
@@ -830,13 +840,22 @@ function render() {
   for (const button of buttons) button.setAttribute('aria-pressed', active.has(button));
 }
 function releaseAll() {
+  const cancelSequence = Boolean(cheatRun);
   stopCheat();
   held.clear();
   resetSticks();
   stopGamepad();
   render();
-  send();
+  if (browserInputSent || cancelSequence) send(cancelSequence);
 }
+virtualPadToggle.addEventListener('click', () => {
+  virtualPadEnabled = !virtualPadEnabled;
+  virtualPad.hidden = virtualPad.inert = !virtualPadEnabled;
+  virtualPadToggle.setAttribute('aria-expanded', String(virtualPadEnabled));
+  virtualPadToggle.textContent = virtualPadEnabled ? 'Disable browser controller' : 'Enable browser controller';
+  status.textContent = virtualPadEnabled ? 'Touch a button to send input.' : 'Browser input is off until enabled.';
+  if (!virtualPadEnabled) releaseAll();
+});
 for (const button of buttons) {
   button.setAttribute('aria-pressed', 'false');
   button.addEventListener('pointerdown', event => {
@@ -1428,7 +1447,7 @@ playCheat.addEventListener('click', async () => {
       signal: AbortSignal.timeout(4000)
     });
     if (run.signal.aborted) {
-      if (response.ok && !cheatRun) send();
+      if (response.ok && !cheatRun) send(true);
       return;
     }
     if (!response.ok) throw new Error(await response.text());
@@ -2927,9 +2946,9 @@ const steamPanel = document.querySelector('#steam');
 let statusPollTicks = 0;
 let statusPollPending = false;
 setInterval(async () => {
-  statusPollTicks = (statusPollTicks + 1) % 4;
+  statusPollTicks = (statusPollTicks + 1) % 10;
   if (document.hidden || updatingFirmware || statusPollPending || pending ||
-      virtualInputActive() || (steamPanel.hidden && statusPollTicks !== 0)) return;
+      virtualInputActive() || (steamPanel.hidden && !setupActive() && statusPollTicks !== 0)) return;
   statusPollPending = true;
   try {
     await updateSettings();
@@ -3113,26 +3132,30 @@ function virtualInputActive() {
       lx !== 128 || ly !== 128 || rx !== 128 || ry !== 128;
 }
 setInterval(() => {
-  if (!document.hidden && virtualInputActive()) send();
+  if (!document.hidden && (virtualPadEnabled || gamepadEnabled) && virtualInputActive()) send();
 }, 100);
 const phonelessButton = document.querySelector('#phoneless-play');
 const phonelessStatus = document.querySelector('#phoneless-status');
-phonelessButton.addEventListener('click', async () => {
-  if (!confirm('Turn off Wi-Fi and Tailscale for this session? Steam Controller and Switch Bluetooth stay on. Reset the PiShock to bring Wi-Fi back.')) return;
-  phonelessButton.disabled = true;
+const standbyButton = document.querySelector('#timed-standby');
+async function startPhoneless(timedStandby) {
+  const message = timedStandby
+    ? 'Turn off Wi-Fi and use timed standby when both Bluetooth links are idle? Reset the PiShock to restore Wi-Fi.'
+    : 'Turn off Wi-Fi and Tailscale for this session? Steam Controller and Switch Bluetooth stay on. Reset the PiShock to bring Wi-Fi back.';
+  if (!confirm(message)) return;
+  phonelessButton.disabled = standbyButton.disabled = true;
   phonelessStatus.hidden = false;
   try {
-    const response = await fetch('/phoneless', {
-      method: 'POST', headers: {'X-UARTSwitchCon': '1'}, signal: AbortSignal.timeout(4000),
-    });
-    if (!response.ok) throw new Error(await response.text());
     releaseAll();
-    phonelessStatus.textContent = 'Switching to phoneless play. Reset the PiShock to restore Wi-Fi.';
+    await pending;
+    await manage('/phoneless', timedStandby ? 'standby' : undefined);
+    phonelessStatus.textContent = 'Phoneless play enabled. Reset the PiShock to restore Wi-Fi.';
   } catch (error) {
     phonelessStatus.textContent = error.message;
-    phonelessButton.disabled = false;
+    phonelessButton.disabled = standbyButton.disabled = false;
   }
-});
+}
+phonelessButton.addEventListener('click', () => startPhoneless(false));
+standbyButton.addEventListener('click', () => startPhoneless(true));
 const espnowSettings = document.querySelector('#espnow-settings');
 const espnowToggle = document.querySelector('#espnow-toggle');
 const espnowStatus = document.querySelector('#espnow-status');

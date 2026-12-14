@@ -77,3 +77,84 @@ if(NOT microlink_impl_source MATCHES "pishock_task_order")
         microlink_impl_source "${microlink_impl_source}")
     file(WRITE "${microlink_impl}" "${microlink_impl_source}")
 endif()
+
+# Registration on the PiShock uses internal RAM. Grow the H2 response on
+# demand and reuse it for JSON instead of reserving two large buffers up front.
+set(microlink_coord "${microlink_dir}/src/ml_coord.c")
+file(READ "${microlink_coord}" coord_source)
+function(pishock_replace_register old new)
+    string(FIND "${coord_source}" "${old}" offset)
+    if(offset LESS 0)
+        message(FATAL_ERROR "MicroLink registration changed; review PiShock buffer patch")
+    endif()
+    string(REPLACE "${old}" "${new}" updated "${coord_source}")
+    set(coord_source "${updated}" PARENT_SCOPE)
+endfunction()
+if(NOT coord_source MATCHES "PISHOCK_REGISTER_RESPONSE_LIMIT")
+    pishock_replace_register([=[    uint8_t *h2_resp = ml_psram_malloc(16384);
+    if (!h2_resp) return -1;
+    size_t h2_resp_len = 0;
+
+    uint8_t *resp_buf = ml_psram_malloc(8192);
+    if (!resp_buf) { free(h2_resp); return -1; }
+    size_t resp_total = 0;
+
+    /* Accumulate Noise frames into H2 buffer.
+     * Scan each frame for H2 END_STREAM on stream 1 to break early
+     * instead of blocking 60s waiting for more data that won't come. */
+    bool got_register_end = false;
+    for (int frame_count = 0; frame_count < 10 && !got_register_end; frame_count++) {
+        uint8_t *frame_buf = ml_psram_malloc(4096);
+        if (!frame_buf) break;
+
+        int frame_len = noise_recv(ml, noise, frame_buf, 4096);
+        if (frame_len <= 0) {
+            free(frame_buf);
+            break;
+        }
+
+        ESP_LOGI(TAG, "RegisterResponse Noise frame %d: %d bytes", frame_count, frame_len);
+
+        if (h2_resp_len + frame_len < 16384) {
+            memcpy(h2_resp + h2_resp_len, frame_buf, frame_len);
+            h2_resp_len += frame_len;
+        }
+        free(frame_buf);]=] [=[    enum { PISHOCK_REGISTER_RESPONSE_LIMIT = 16384 };
+    uint8_t *h2_resp = NULL;
+    size_t h2_resp_len = 0;
+    size_t resp_total = 0;
+
+    bool got_register_end = false;
+    for (int frame_count = 0; frame_count < 10 && !got_register_end; frame_count++) {
+        uint8_t *frame_buf = ml_psram_malloc(4096);
+        if (!frame_buf) { free(h2_resp); return -1; }
+        int frame_len = noise_recv(ml, noise, frame_buf, 4096);
+        if (frame_len <= 0) {
+            free(frame_buf);
+            break;
+        }
+        if ((size_t)frame_len >= PISHOCK_REGISTER_RESPONSE_LIMIT - h2_resp_len) {
+            free(frame_buf);
+            free(h2_resp);
+            return -1;
+        }
+        uint8_t *grown = realloc(h2_resp, h2_resp_len + (size_t)frame_len + 1);
+        if (!grown) {
+            free(frame_buf);
+            free(h2_resp);
+            return -1;
+        }
+        h2_resp = grown;
+        memcpy(h2_resp + h2_resp_len, frame_buf, (size_t)frame_len);
+        h2_resp_len += (size_t)frame_len;
+        h2_resp[h2_resp_len] = 0;
+        free(frame_buf);]=])
+    pishock_replace_register([=[    /* Parse H2 frames from accumulated buffer */
+    bool got_end_stream]=] [=[    /* Compact register JSON into the consumed portion of the H2 buffer. */
+    uint8_t *resp_buf = h2_resp;
+    bool got_end_stream]=])
+    pishock_replace_register([=[                    memcpy(resp_buf + resp_total, h2_resp + fpos, f_len);]=] [=[                    memmove(resp_buf + resp_total, h2_resp + fpos, f_len);]=])
+    pishock_replace_register([=[    (void)got_end_stream;  /* Currently unused for completion detection (suppress -Wunused-but-set-variable) */
+    free(h2_resp);]=] [=[    (void)got_end_stream;]=])
+    file(WRITE "${microlink_coord}" "${coord_source}")
+endif()

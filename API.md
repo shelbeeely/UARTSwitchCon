@@ -70,15 +70,17 @@ Send `X-UARTSwitchCon: 1` with `/sequence`, `/pair`, `/steam`, `/wifi`, and `/up
    is `pishock-ota-` followed by the 12-character revision from its manifest.
    Upload the app binary directly, with Content-Length. The installer ZIP,
    bootloader, and merged flash images are different files.
-3. Poll status after reboot. Verify the expected version and check the
-   Bluetooth connections and any other required functionality. While a
-   compatible previous slot is available, an unconfirmed trial rolls back
-   after three minutes. If the upload response is lost, check status before
-   retrying.
-4. Send an empty `POST /keep-firmware` to confirm the trial after verification,
-   then check that `firmware_trial` is false. To revert instead, send an
-   empty `POST /rollback` when `firmware_rollback` is true. This reboots
-   into the previous image. Verify its version after reconnecting.
+3. Poll status after reboot. Verify the expected version and check both
+   Bluetooth connections. The new firmware stays selected across reboots
+   without a confirmation deadline. If the upload response is lost, check
+   status before retrying.
+4. To restore the previous version, send an empty `POST /rollback` when
+   `firmware_rollback` is true. Verify its version after reconnecting.
+
+Current builds disable automatic rollback in the bootloader and confirm any
+pending image early when upgrading from a build with rollback enabled.
+`POST /keep-firmware` remains available for older clients. If a new image
+cannot reach startup or serve the web UI, use the USB installer to recover.
 
 All three OTA POSTs require `X-UARTSwitchCon: 1`. For example:
 
@@ -89,8 +91,8 @@ curl --fail --max-time 5 "$base/status"
 curl --fail --max-time 180 -H 'X-UARTSwitchCon: 1' \
   -H 'Content-Type: application/octet-stream' \
   --data-binary @OpenSwitchPad.bin "$base/update"
-# After reboot and verification:
-curl --fail --max-time 5 -H 'X-UARTSwitchCon: 1' -d '' "$base/keep-firmware"
+# After reboot:
+curl --fail --max-time 5 "$base/status"
 ```
 
 For runtime memory diagnostics, `/status` includes `heap_internal_free`,
@@ -220,8 +222,7 @@ four newline-separated fields: enabled (0 or 1), state, numeric IPv4
 address, and the sign-in URL. The last field is available via local Wi-Fi
 only. POST an ASCII `1` or `0` with the management header to enable or
 disable. The choice persists across reboot. Allow time for the tunnel to
-reconnect after an OTA reboot before checking status and confirming the
-trial. Use local Wi-Fi recovery if the tunnel fails to come back.
+reconnect after an OTA reboot before checking status. Use local Wi-Fi recovery if the tunnel fails to come back.
 
 ## ESP-NOW discovery
 
@@ -249,3 +250,22 @@ advertised IPv4 address with the local HTTP API above.
 `GET /espnow` returns `enabled` and the latest send result. Send an ASCII
 `1` or `0` to `POST /espnow` with the management header to toggle it.
 An `ESP_OK` send result means the driver accepted the broadcast.
+
+### Phoneless play and timed standby
+
+Send an empty `POST /phoneless` to turn off Wi-Fi, the web server, Tailscale,
+and ESP-NOW for the session. Steam BLE and Switch Classic Bluetooth stay active.
+Use the management header `X-UARTSwitchCon: 1`.
+
+Send the literal body `standby` to also allow deep sleep. This requires a saved
+Steam Controller with auto-reconnect enabled and a confirmed firmware image.
+The initial idle window is 75 seconds. A timer wakes the ESP32 after 10
+seconds of deep sleep and gives Bluetooth at least 20 seconds to look for
+the saved controller and accept a Switch connection. A live or connecting
+controller link keeps the PiShock awake. If the first attempt misses the
+controller, leave it advertising for the next scan window.
+
+Press reset or power-cycle to restore web access. During phoneless play
+`/status` is unavailable over Wi-Fi. The browser controller starts disabled
+on each page load. Third-party clients can still send input to `POST /input`
+while Wi-Fi is available.
