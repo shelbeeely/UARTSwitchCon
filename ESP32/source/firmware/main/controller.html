@@ -3095,7 +3095,10 @@ syncFullscreenButton();
 
 document.querySelector('#release').addEventListener('click', releaseAll);
 window.addEventListener('blur', releaseAll);
-document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) releaseAll();
+  else if (!updatingFirmware && !statusPollPending) updateSettings();
+});
 setInterval(() => { if (held.size || activeSticks.size || gamepadEnabled) send(); }, 100);
 const tailnetDetails = document.querySelector('#tailnet-settings');
 const tailnetToggle = document.querySelector('#tailnet-toggle');
@@ -3105,7 +3108,8 @@ const tailnetAddress = document.querySelector('#tailnet-address');
 let tailnetEnabled = false;
 let tailnetChanging = false;
 async function refreshTailnet() {
-  if (!tailnetDetails.open || tailnetChanging) return;
+  if (document.hidden || document.querySelector('#setup').hidden ||
+      document.querySelector('#setup-network').hidden || !tailnetDetails.open || tailnetChanging) return;
   try {
     const response = await fetch('/tailnet', {cache: 'no-store', signal: AbortSignal.timeout(2500)});
     if (!response.ok) throw new Error('Status unavailable');
