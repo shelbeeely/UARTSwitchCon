@@ -11,6 +11,7 @@
 #include "esp_image_format.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "microlink.h"
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
@@ -335,9 +336,10 @@ static bool read_body(httpd_req_t *req, void *body, size_t size) {
 
 static SemaphoreHandle_t tunnel_lock;
 static bool tunnel_enabled;
+static bool phoneless_requested;
 static uint32_t tunnel_ip;
 static char tunnel_url[MICROLINK_AUTH_URL_MAX];
-static char tunnel_state[140] = "off";
+static char tunnel_state[220] = "off";
 
 static uint32_t request_destination(httpd_req_t *req) {
   struct sockaddr_storage address;
@@ -373,45 +375,110 @@ static bool tunnel_request(uint32_t destination, const char *host) {
   return !strcmp(address, host);
 }
 
+static bool discovery_running;
+
+static void start_discovery(void) {
+  if (discovery_running || mdns_init() != ESP_OK) return;
+  discovery_running = true;
+  mdns_hostname_set(hostname);
+  mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
+  mdns_service_add(NULL, "_uartswitchcon", "_tcp", 80, NULL, 0);
+}
+
+static esp_err_t reduce_local_services(void) {
+  const esp_err_t result = esp_wifi_set_mode(WIFI_MODE_STA);
+  if (result != ESP_OK) return result;
+  if (discovery_running) {
+    mdns_free();
+    discovery_running = false;
+  }
+  return ESP_OK;
+}
+
+static bool restore_local_services(void) {
+  if (esp_wifi_set_mode(WIFI_MODE_APSTA) != ESP_OK) return false;
+  start_discovery();
+  return true;
+}
+
+static bool home_wifi_ready(void) {
+  esp_netif_ip_info_t address;
+  wifi_ap_record_t ap;
+  return esp_wifi_sta_get_ap_info(&ap) == ESP_OK &&
+      esp_netif_get_ip_info(sta_netif, &address) == ESP_OK && address.ip.addr;
+}
+
+static void log_tailnet_heap(const char *stage) {
+  const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  ESP_LOGI("tailnet", "%s: %u B free, %u B largest block", stage,
+      (unsigned)heap_caps_get_free_size(caps),
+      (unsigned)heap_caps_get_largest_free_block(caps));
+}
+
 static void tunnel_worker(void *arg) {
   (void)arg;
   microlink_t *node = NULL;
-  char startup_error[140] = "";
+  char startup_error[220] = "";
+  unsigned heap_with_local_services = 0;
+  unsigned heap_after_init = 0;
+  const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  bool local_services_reduced = false;
   for (;;) {
     xSemaphoreTake(tunnel_lock, portMAX_DELAY);
-    const bool enabled = tunnel_enabled;
+    const bool phoneless = phoneless_requested;
+    const bool enabled = tunnel_enabled && !phoneless;
     xSemaphoreGive(tunnel_lock);
     const char *state = enabled ? "waiting for Wi-Fi" : "off";
     uint32_t ip = 0;
     char url[MICROLINK_AUTH_URL_MAX] = "";
-    esp_netif_ip_info_t address;
+    const bool online = enabled && home_wifi_ready();
+    bool restore_services = !online;
     if (!enabled) startup_error[0] = 0;
-    if (!enabled && node) {
+    if (!online && node) {
       if (microlink_stop(node) == ESP_OK) {
         microlink_destroy(node);
         node = NULL;
       } else {
         state = "stopping";
       }
-    } else if (enabled) {
-      if (!node && !startup_error[0] && esp_netif_get_ip_info(sta_netif, &address) == ESP_OK && address.ip.addr) {
+    } else if (online) {
+      if (!node && !startup_error[0]) {
+        heap_with_local_services = heap_caps_get_free_size(caps);
+        log_tailnet_heap("before stopping local services");
+        const esp_err_t reduced = reduce_local_services();
+        if (reduced != ESP_OK) {
+          snprintf(startup_error, sizeof(startup_error),
+              "Could not pause setup hotspot (%s). Disable and re-enable to retry.",
+              esp_err_to_name(reduced));
+        } else {
+          local_services_reduced = true;
+        }
+      }
+      if (!node && !startup_error[0] && home_wifi_ready()) {
         microlink_config_t config = {.device_name = hostname};
-        const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
         const unsigned free_before = heap_caps_get_free_size(caps);
         const unsigned largest_before = heap_caps_get_largest_free_block(caps);
+        log_tailnet_heap("before MicroLink init");
         node = microlink_init(&config);
+        heap_after_init = heap_caps_get_free_size(caps);
+        log_tailnet_heap("after MicroLink init");
         const esp_err_t result = node ? microlink_start(node) : ESP_OK;
+        if (node) log_tailnet_heap("after MicroLink task startup");
         if (!node || result != ESP_OK) {
           snprintf(startup_error, sizeof(startup_error),
-              "Tailscale %s failed (%s). Before startup: %u B free, %u B largest block. Disable and re-enable to retry.",
+              "Tailscale %s failed (%s). Free RAM: local services %u B, paused %u B, after init %u B. Largest block before init %u B. Disable and re-enable to retry.",
               node ? "task startup" : "initialization",
               node ? esp_err_to_name(result) : "no context",
-              free_before, largest_before);
+              heap_with_local_services, free_before, heap_after_init, largest_before);
           if (node) microlink_destroy(node);
           node = NULL;
         }
       }
-      if (startup_error[0]) state = startup_error;
+      if (startup_error[0]) {
+        state = startup_error;
+        restore_services = true;
+      }
+      if (!node && !home_wifi_ready()) restore_services = true;
       if (node) {
         switch (microlink_get_state(node)) {
           case ML_STATE_CONNECTED:
@@ -422,18 +489,29 @@ static void tunnel_worker(void *arg) {
             microlink_get_auth_url(node, url, sizeof(url));
             state = "sign-in required";
             break;
-          case ML_STATE_AUTH_FAILED: state = "sign-in failed"; break;
-          case ML_STATE_ERROR: state = "connection failed"; break;
+          case ML_STATE_AUTH_FAILED: state = "sign-in failed"; restore_services = true; break;
+          case ML_STATE_ERROR: state = "connection failed"; restore_services = true; break;
           default: state = "connecting"; break;
         }
       }
     }
+    if (phoneless && !node) {
+      const esp_err_t stopped = esp_wifi_stop();
+      if (stopped == ESP_OK) {
+        if (discovery_running) mdns_free();
+        vTaskSuspend(NULL);
+      }
+      state = "Could not stop Wi-Fi for phoneless play";
+    }
+    if (!phoneless && restore_services && local_services_reduced && restore_local_services())
+      local_services_reduced = false;
     xSemaphoreTake(tunnel_lock, portMAX_DELAY);
+    if (strcmp(tunnel_state, state) && (ip || url[0])) log_tailnet_heap(state);
     tunnel_ip = ip;
     snprintf(tunnel_state, sizeof(tunnel_state), "%s", state);
     memcpy(tunnel_url, url, sizeof(url));
     xSemaphoreGive(tunnel_lock);
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(!node && (!enabled || startup_error[0]) ? 60000 : 2000));
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(!phoneless && !node && !local_services_reduced && (!enabled || startup_error[0]) ? 60000 : 2000));
   }
 }
 
@@ -1164,6 +1242,20 @@ static void firmware_trial_timer(void *unused) {
   vTaskDelete(NULL);
 }
 
+static esp_err_t enter_phoneless_mode(httpd_req_t *req) {
+  if (!management_request(req) || req->content_len || !tunnel_task || firmware_trial()) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+        "Phoneless play unavailable during an unconfirmed OTA trial");
+  }
+  const esp_err_t response = httpd_resp_send(req, "", 0);
+  if (response != ESP_OK) return response;
+  xSemaphoreTake(tunnel_lock, portMAX_DELAY);
+  phoneless_requested = true;
+  xSemaphoreGive(tunnel_lock);
+  xTaskNotifyGive(tunnel_task);
+  return ESP_OK;
+}
+
 void phone_start(void) {
   input_queue = xQueueCreate(1, 7);
   input_lock = xSemaphoreCreateMutex();
@@ -1200,16 +1292,12 @@ void phone_start(void) {
   }
   ESP_ERROR_CHECK(esp_netif_set_hostname(sta_netif, hostname));
   ESP_ERROR_CHECK(esp_wifi_start());
-  if (mdns_init() == ESP_OK) {
-    mdns_hostname_set(hostname);
-    mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
-    mdns_service_add(NULL, "_uartswitchcon", "_tcp", 80, NULL, 0);
-  }
+  start_discovery();
 
   httpd_handle_t server = NULL;
   httpd_config_t http = HTTPD_DEFAULT_CONFIG();
   http.stack_size = 6144;
-  http.max_uri_handlers = 15;
+  http.max_uri_handlers = 16;
   http.recv_wait_timeout = 1;
   http.send_wait_timeout = 1;
   ESP_ERROR_CHECK(httpd_start(&server, &http));
@@ -1260,6 +1348,8 @@ void phone_start(void) {
       const httpd_uri_t set = {.uri = "/tailnet", .method = HTTP_POST, .handler = tunnel_control};
       ESP_ERROR_CHECK(httpd_register_uri_handler(server, &get));
       ESP_ERROR_CHECK(httpd_register_uri_handler(server, &set));
+      const httpd_uri_t phoneless = {.uri = "/phoneless", .method = HTTP_POST, .handler = enter_phoneless_mode};
+      ESP_ERROR_CHECK(httpd_register_uri_handler(server, &phoneless));
     }
   }
   if (firmware_trial() && esp_ota_check_rollback_is_possible())

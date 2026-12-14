@@ -1200,6 +1200,8 @@ static void reconnect_task(void *unused) {
   (void)unused;
   esp_bd_addr_t paired;
   TickType_t last_battery_read = xTaskGetTickCount();
+  TickType_t last_scan = 0;
+  unsigned scan_delay_ms = 0;
   for (;;) {
     if (xQueueReceive(paired_peers, paired, pdMS_TO_TICKS(2500)) == pdTRUE) {
       xSemaphoreTake(peer_lock, portMAX_DELAY);
@@ -1208,16 +1210,25 @@ static void reconnect_task(void *unused) {
           (!load_peer(persisted) || memcmp(paired, persisted, sizeof(paired)))) save_peer(paired);
       xSemaphoreGive(peer_lock);
     } else if (state == READY) {
+      scan_delay_ms = 0;
       if (motion_mode || motion_wire_mode >= 0 || gameplay_gyro_enabled()) {
         sync_motion_mode(motion_mode);
       }
       const TickType_t now = xTaskGetTickCount();
-      if (now - last_battery_read >= pdMS_TO_TICKS(30000)) {
+      const TickType_t elapsed = now - last_battery_read;
+      const int input_age = steam_input_age();
+      if (elapsed >= pdMS_TO_TICKS(120000) ||
+          (elapsed >= pdMS_TO_TICKS(30000) && (input_age < 0 || input_age > 1000))) {
         last_battery_read = now;
         read_battery_level();
       }
     } else if (!reconnect_paused) {
-      start_scan(true, NULL, false);
+      const TickType_t now = xTaskGetTickCount();
+      if ((!scan_delay_ms || now - last_scan >= pdMS_TO_TICKS(scan_delay_ms)) &&
+          start_scan(true, NULL, false) == ESP_OK) {
+        last_scan = now;
+        scan_delay_ms = !scan_delay_ms ? 5000 : scan_delay_ms < 30000 ? scan_delay_ms * 2 : 60000;
+      }
     }
   }
 }
