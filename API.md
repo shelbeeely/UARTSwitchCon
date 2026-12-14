@@ -222,3 +222,30 @@ only. POST an ASCII `1` or `0` with the management header to enable or
 disable. The choice persists across reboot. Allow time for the tunnel to
 reconnect after an OTA reboot before checking status and confirming the
 trial. Use local Wi-Fi recovery if the tunnel fails to come back.
+
+## ESP-NOW discovery
+
+Enable **Device → Wi-Fi → ESP-NOW discovery** to advertise this PiShock to
+nearby devices such as a custom Xteink X4. The toggle defaults to off after
+a reboot. Wi-Fi-off phoneless play also stops discovery.
+
+The PiShock sends an unencrypted, 10-byte broadcast about every three
+seconds on its current 2.4 GHz Wi-Fi channel. Use the source MAC supplied
+by ESP-NOW as the sender identifier. The receiver must listen on the
+same channel. If the receiver is already associated with an access
+point, its Wi-Fi channel follows that access point.
+
+| Offset | Format |
+| --- | --- |
+| 0–3 | ASCII magic `USCN` |
+| 4 | Protocol version, currently 1 |
+| 5 | Wi-Fi primary channel |
+| 6–9 | Home Wi-Fi IPv4 address, four octets in network order, all zero until connected |
+
+Broadcast frames are public discovery hints and carry no cheats, input,
+or management commands. An X4 on the same trusted LAN can use the
+advertised IPv4 address with the local HTTP API above.
+
+`GET /espnow` returns `enabled` and the latest send result. Send an ASCII
+`1` or `0` to `POST /espnow` with the management header to toggle it.
+An `ESP_OK` send result means the driver accepted the broadcast.
