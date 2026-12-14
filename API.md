@@ -206,3 +206,19 @@ the left trigger is held above the soft-pull threshold.
   (saved slot). Slot selection restricts incoming connections and does not
   initiate one. Status shows saved and active addresses, selected slot,
   and the latest output authentication error or wrong-host rejection.
+
+## Experimental native Tailscale
+
+The experimental build adds a Tailscale toggle under **Device → Wi-Fi**.
+Join home Wi-Fi, enable Tailscale, and follow the sign-in link on the local
+dashboard. After enrollment, use the displayed numeric tailnet IPv4
+address from your phone or agent. Keep access in your tailnet policy
+limited to the clients that should be able to control and update the board.
+
+API discovery advertises `tailnet`. Its GET response is plain text with
+four newline-separated fields: enabled (0 or 1), state, numeric IPv4
+address, and the sign-in URL. The last field is available via local Wi-Fi
+only. POST an ASCII `1` or `0` with the management header to enable or
+disable. The choice persists across reboot. Allow time for the tunnel to
+reconnect after an OTA reboot before checking status and confirming the
+trial. Use local Wi-Fi recovery if the tunnel fails to come back.
