@@ -335,6 +335,7 @@ static bool read_body(httpd_req_t *req, void *body, size_t size) {
 
 static SemaphoreHandle_t tunnel_lock;
 static bool tunnel_enabled;
+static bool phoneless_requested;
 static uint32_t tunnel_ip;
 static char tunnel_url[MICROLINK_AUTH_URL_MAX];
 static char tunnel_state[220] = "off";
@@ -416,7 +417,8 @@ static void tunnel_worker(void *arg) {
   bool local_services_reduced = false;
   for (;;) {
     xSemaphoreTake(tunnel_lock, portMAX_DELAY);
-    const bool enabled = tunnel_enabled;
+    const bool phoneless = phoneless_requested;
+    const bool enabled = tunnel_enabled && !phoneless;
     xSemaphoreGive(tunnel_lock);
     const char *state = enabled ? "waiting for Wi-Fi" : "off";
     uint32_t ip = 0;
@@ -481,14 +483,22 @@ static void tunnel_worker(void *arg) {
         }
       }
     }
-    if (restore_services && local_services_reduced && restore_local_services())
+    if (phoneless && !node) {
+      const esp_err_t stopped = esp_wifi_stop();
+      if (stopped == ESP_OK) {
+        if (discovery_running) mdns_free();
+        vTaskSuspend(NULL);
+      }
+      state = "Could not stop Wi-Fi for phoneless play";
+    }
+    if (!phoneless && restore_services && local_services_reduced && restore_local_services())
       local_services_reduced = false;
     xSemaphoreTake(tunnel_lock, portMAX_DELAY);
     tunnel_ip = ip;
     snprintf(tunnel_state, sizeof(tunnel_state), "%s", state);
     memcpy(tunnel_url, url, sizeof(url));
     xSemaphoreGive(tunnel_lock);
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(!node && !local_services_reduced && (!enabled || startup_error[0]) ? 60000 : 2000));
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(!phoneless && !node && !local_services_reduced && (!enabled || startup_error[0]) ? 60000 : 2000));
   }
 }
 
@@ -1219,6 +1229,20 @@ static void firmware_trial_timer(void *unused) {
   vTaskDelete(NULL);
 }
 
+static esp_err_t enter_phoneless_mode(httpd_req_t *req) {
+  if (!management_request(req) || req->content_len || !tunnel_task || firmware_trial()) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+        "Phoneless play unavailable during an unconfirmed OTA trial");
+  }
+  const esp_err_t response = httpd_resp_send(req, "", 0);
+  if (response != ESP_OK) return response;
+  xSemaphoreTake(tunnel_lock, portMAX_DELAY);
+  phoneless_requested = true;
+  xSemaphoreGive(tunnel_lock);
+  xTaskNotifyGive(tunnel_task);
+  return ESP_OK;
+}
+
 void phone_start(void) {
   input_queue = xQueueCreate(1, 7);
   input_lock = xSemaphoreCreateMutex();
@@ -1260,7 +1284,7 @@ void phone_start(void) {
   httpd_handle_t server = NULL;
   httpd_config_t http = HTTPD_DEFAULT_CONFIG();
   http.stack_size = 6144;
-  http.max_uri_handlers = 15;
+  http.max_uri_handlers = 16;
   http.recv_wait_timeout = 1;
   http.send_wait_timeout = 1;
   ESP_ERROR_CHECK(httpd_start(&server, &http));
@@ -1311,6 +1335,8 @@ void phone_start(void) {
       const httpd_uri_t set = {.uri = "/tailnet", .method = HTTP_POST, .handler = tunnel_control};
       ESP_ERROR_CHECK(httpd_register_uri_handler(server, &get));
       ESP_ERROR_CHECK(httpd_register_uri_handler(server, &set));
+      const httpd_uri_t phoneless = {.uri = "/phoneless", .method = HTTP_POST, .handler = enter_phoneless_mode};
+      ESP_ERROR_CHECK(httpd_register_uri_handler(server, &phoneless));
     }
   }
   if (firmware_trial() && esp_ota_check_rollback_is_possible())
