@@ -11,6 +11,8 @@
 #include "esp_image_format.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
+#include "microlink.h"
+#include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -331,11 +333,88 @@ static bool read_body(httpd_req_t *req, void *body, size_t size) {
   return true;
 }
 
+static SemaphoreHandle_t tunnel_lock;
+static bool tunnel_enabled;
+static uint32_t tunnel_ip;
+static char tunnel_url[MICROLINK_AUTH_URL_MAX];
+static const char *tunnel_state = "off";
+
+static bool tunnel_request(httpd_req_t *req, const char *host) {
+  struct sockaddr_in destination;
+  socklen_t size = sizeof(destination);
+  if (!tunnel_lock || getsockname(httpd_req_to_sockfd(req),
+      (struct sockaddr *)&destination, &size) != 0 ||
+      destination.sin_family != AF_INET) return false;
+  xSemaphoreTake(tunnel_lock, portMAX_DELAY);
+  const uint32_t ip = tunnel_enabled ? tunnel_ip : 0;
+  xSemaphoreGive(tunnel_lock);
+  if (!ip || ntohl(destination.sin_addr.s_addr) != ip) return false;
+  char address[16];
+  microlink_ip_to_str(ip, address);
+  return !strcmp(address, host);
+}
+
+static void tunnel_worker(void *arg) {
+  (void)arg;
+  microlink_t *node = NULL;
+  for (;;) {
+    xSemaphoreTake(tunnel_lock, portMAX_DELAY);
+    const bool enabled = tunnel_enabled;
+    xSemaphoreGive(tunnel_lock);
+    const char *state = enabled ? "waiting for Wi-Fi" : "off";
+    uint32_t ip = 0;
+    char url[MICROLINK_AUTH_URL_MAX] = "";
+    esp_netif_ip_info_t address;
+    if (!enabled && node) {
+      if (microlink_stop(node) == ESP_OK) {
+        microlink_destroy(node);
+        node = NULL;
+      } else {
+        state = "stopping";
+      }
+    } else if (enabled) {
+      if (!node && esp_netif_get_ip_info(sta_netif, &address) == ESP_OK && address.ip.addr) {
+        microlink_config_t config = {.device_name = hostname};
+        node = microlink_init(&config);
+        if (!node || microlink_start(node) != ESP_OK) {
+          if (node) microlink_destroy(node);
+          node = NULL;
+          state = "start failed";
+        }
+      }
+      if (node) {
+        switch (microlink_get_state(node)) {
+          case ML_STATE_CONNECTED:
+            ip = microlink_get_vpn_ip(node);
+            state = "connected";
+            break;
+          case ML_STATE_NEEDS_LOGIN:
+            microlink_get_auth_url(node, url, sizeof(url));
+            state = "sign-in required";
+            break;
+          case ML_STATE_AUTH_FAILED: state = "sign-in failed"; break;
+          case ML_STATE_ERROR: state = "connection failed"; break;
+          default: state = "connecting"; break;
+        }
+      }
+    }
+    xSemaphoreTake(tunnel_lock, portMAX_DELAY);
+    tunnel_ip = ip;
+    tunnel_state = state;
+    memcpy(tunnel_url, url, sizeof(url));
+    xSemaphoreGive(tunnel_lock);
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(!enabled && !node ? 60000 : 2000));
+  }
+}
+
+static TaskHandle_t tunnel_task;
+
 static bool local_request(httpd_req_t *req) {
   char host[48];
   if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) {
     return false;
   }
+  if (tunnel_request(req, host)) return true;
   char name[32];
   snprintf(name, sizeof(name), "%s.local", hostname);
   if (!strcmp(host, name) || !strcmp(host, "192.168.4.1")) return true;
@@ -354,6 +433,44 @@ static bool management_request(httpd_req_t *req) {
       !strcmp(marker, "1");
 }
 
+
+static esp_err_t tunnel_control(httpd_req_t *req) {
+  if (!tunnel_task || !local_request(req))
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Tunnel unavailable");
+  if (req->method == HTTP_POST) {
+    char value;
+    if (!management_request(req) || req->content_len != 1 ||
+        !read_body(req, &value, 1) || (value != '0' && value != '1'))
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Send 0 or 1");
+    nvs_handle_t storage;
+    esp_err_t result = nvs_open("tailnet", NVS_READWRITE, &storage);
+    if (result == ESP_OK) {
+      result = nvs_set_u8(storage, "enabled", value == '1');
+      if (result == ESP_OK) result = nvs_commit(storage);
+      nvs_close(storage);
+    }
+    if (result != ESP_OK)
+      return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Settings could not be saved");
+    xSemaphoreTake(tunnel_lock, portMAX_DELAY);
+    tunnel_enabled = value == '1';
+    if (!tunnel_enabled) tunnel_ip = 0;
+    xSemaphoreGive(tunnel_lock);
+    xTaskNotifyGive(tunnel_task);
+    return httpd_resp_send(req, "", 0);
+  }
+  char host[48] = "";
+  httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host));
+  const bool remote = tunnel_request(req, host);
+  char response[MICROLINK_AUTH_URL_MAX + 64], ip[16] = "";
+  xSemaphoreTake(tunnel_lock, portMAX_DELAY);
+  if (tunnel_ip) microlink_ip_to_str(tunnel_ip, ip);
+  snprintf(response, sizeof(response), "%u\n%s\n%s\n%s",
+      (unsigned)tunnel_enabled, tunnel_state, ip, remote ? "" : tunnel_url);
+  xSemaphoreGive(tunnel_lock);
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  httpd_resp_set_type(req, "text/plain");
+  return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
+}
 
 static esp_err_t show_cheats(httpd_req_t *req) {
   httpd_resp_set_type(req, "text/plain; charset=utf-8");
@@ -604,6 +721,7 @@ static esp_err_t api_info(httpd_req_t *req) {
       "\"sequence\":\"/sequence\","
       "\"pair\":\"/pair\","
       "\"wifi\":\"/wifi\","
+      "\"tailnet\":\"/tailnet\","
       "\"firmware\":\"/update\","
       "\"firmware_keep\":\"/keep-firmware\","
       "\"firmware_rollback\":\"/rollback\","
@@ -1062,7 +1180,7 @@ void phone_start(void) {
   httpd_handle_t server = NULL;
   httpd_config_t http = HTTPD_DEFAULT_CONFIG();
   http.stack_size = 6144;
-  http.max_uri_handlers = 13;
+  http.max_uri_handlers = 15;
   http.recv_wait_timeout = 1;
   http.send_wait_timeout = 1;
   ESP_ERROR_CHECK(httpd_start(&server, &http));
@@ -1099,6 +1217,22 @@ void phone_start(void) {
   const httpd_uri_t rollback = {.uri = "/rollback", .method = HTTP_POST, .handler = rollback_firmware};
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &keep));
   ESP_ERROR_CHECK(httpd_register_uri_handler(server, &rollback));
+  tunnel_lock = xSemaphoreCreateMutex();
+  if (tunnel_lock) {
+    nvs_handle_t storage;
+    uint8_t enabled = 0;
+    if (nvs_open("tailnet", NVS_READONLY, &storage) == ESP_OK) {
+      nvs_get_u8(storage, "enabled", &enabled);
+      nvs_close(storage);
+    }
+    tunnel_enabled = enabled != 0;
+    if (xTaskCreate(tunnel_worker, "tailnet", 4096, NULL, 2, &tunnel_task) == pdPASS) {
+      const httpd_uri_t get = {.uri = "/tailnet", .method = HTTP_GET, .handler = tunnel_control};
+      const httpd_uri_t set = {.uri = "/tailnet", .method = HTTP_POST, .handler = tunnel_control};
+      ESP_ERROR_CHECK(httpd_register_uri_handler(server, &get));
+      ESP_ERROR_CHECK(httpd_register_uri_handler(server, &set));
+    }
+  }
   if (firmware_trial() && esp_ota_check_rollback_is_possible())
     xTaskCreate(firmware_trial_timer, "ota_trial", 3072, NULL, 2, NULL);
 }
