@@ -117,7 +117,6 @@ typedef enum {
 
 uart_config_t uart_config;
 
-QueueHandle_t uart_queue;
 
 #define BUF_SIZE (256)
 
@@ -153,8 +152,8 @@ void uart_init() {
   uart_param_config(UART_NUM, &uart_config);
   uart_set_pin(UART_NUM, UART_TXD_PIN, UART_RXD_PIN, UART_PIN_NO_CHANGE,
                UART_PIN_NO_CHANGE);
-  ESP_ERROR_CHECK(uart_driver_install(UART_NUM, BUF_SIZE * 2, BUF_SIZE * 2, 10,
-                                      &uart_queue, 0));
+  ESP_ERROR_CHECK(uart_driver_install(UART_NUM, BUF_SIZE * 2, BUF_SIZE * 2, 0,
+                                      NULL, 0));
 
   uart_data = (uint8_t*)malloc(BUF_SIZE);
 }
