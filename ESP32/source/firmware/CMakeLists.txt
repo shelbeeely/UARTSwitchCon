@@ -61,3 +61,19 @@ esp_err_t microlink_start(microlink_t *ml) {
     endif()
     file(WRITE "${microlink_impl}" "${microlink_impl_source}")
 endif()
+
+# Allocate larger task stacks first, retaining the original task/handle pairs.
+if(NOT microlink_impl_source MATCHES "pishock_task_order")
+    set(task_loop [=[    for (size_t i = 0; i < sizeof(tasks) / sizeof(tasks[0]); i++) {]=])
+    string(FIND "${microlink_impl_source}" "${task_loop}" task_loop_offset)
+    if(task_loop_offset LESS 0)
+        message(FATAL_ERROR "MicroLink task loop changed; review PiShock allocation order")
+    endif()
+    string(REPLACE "${task_loop}" [=[    static const uint8_t pishock_task_order[] = {1, 2, 0, 3};
+    _Static_assert(sizeof(pishock_task_order) == sizeof(tasks) / sizeof(tasks[0]),
+                   "Review PiShock task order when the MicroLink task table changes");
+    for (size_t slot = 0; slot < sizeof(pishock_task_order); slot++) {
+        const size_t i = pishock_task_order[slot];]=]
+        microlink_impl_source "${microlink_impl_source}")
+    file(WRITE "${microlink_impl}" "${microlink_impl_source}")
+endif()
