@@ -605,6 +605,8 @@ static esp_err_t api_info(httpd_req_t *req) {
       "\"pair\":\"/pair\","
       "\"wifi\":\"/wifi\","
       "\"firmware\":\"/update\","
+      "\"firmware_keep\":\"/keep-firmware\","
+      "\"firmware_rollback\":\"/rollback\","
       "\"steam\":\"/steam\""
       "}"
       "}";
