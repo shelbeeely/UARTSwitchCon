@@ -970,7 +970,9 @@ function pollGamepad() {
   const devices = Array.from(navigator.getGamepads()).filter(Boolean);
   const gamepad = devices.find(device => device.mapping === 'standard');
   const next = gamepad ? mapGamepad(gamepad) : [0, 0, 8, 0, 0, 0, 0];
-  if (next.some((value, index) => value !== gamepadInput[index])) {
+  if (next.some((value, index) => index < 3
+      ? value !== gamepadInput[index]
+      : axisByte(value) !== axisByte(gamepadInput[index]))) {
     gamepadInput = next;
     send();
   }
