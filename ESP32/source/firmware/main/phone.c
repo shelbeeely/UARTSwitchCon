@@ -823,7 +823,9 @@ bool phone_read(uint8_t input[7]) {
     const TickType_t now = xTaskGetTickCount();
     if (received) {
       last_manual = now;
-      manual_seen = true;
+      // A browser release is a neutral frame. Deliver it once, then let
+      // the physical controller resume on the next input tick.
+      manual_seen = memcmp(input, neutral, sizeof(neutral)) != 0;
     } else if (!manual_seen || now - last_manual >= pdMS_TO_TICKS(350)) {
       if (held_sequence_trigger) {
         memcpy(input, neutral, sizeof(neutral));

@@ -970,7 +970,9 @@ function pollGamepad() {
   const devices = Array.from(navigator.getGamepads()).filter(Boolean);
   const gamepad = devices.find(device => device.mapping === 'standard');
   const next = gamepad ? mapGamepad(gamepad) : [0, 0, 8, 0, 0, 0, 0];
-  if (next.some((value, index) => value !== gamepadInput[index])) {
+  if (next.some((value, index) => index < 3
+      ? value !== gamepadInput[index]
+      : axisByte(value) !== axisByte(gamepadInput[index]))) {
     gamepadInput = next;
     send();
   }
@@ -2926,8 +2928,8 @@ let statusPollTicks = 0;
 let statusPollPending = false;
 setInterval(async () => {
   statusPollTicks = (statusPollTicks + 1) % 4;
-  if (document.hidden || updatingFirmware || statusPollPending ||
-      (steamPanel.hidden && statusPollTicks !== 0)) return;
+  if (document.hidden || updatingFirmware || statusPollPending || pending ||
+      virtualInputActive() || (steamPanel.hidden && statusPollTicks !== 0)) return;
   statusPollPending = true;
   try {
     await updateSettings();
@@ -3105,7 +3107,14 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) releaseAll();
   else if (!updatingFirmware && !statusPollPending) updateSettings();
 });
-setInterval(() => { if (held.size || activeSticks.size || gamepadEnabled) send(); }, 100);
+function virtualInputActive() {
+  const [shared, face, dpad, lx, ly, rx, ry] = inputFrame();
+  return shared !== 0 || face !== 0 || dpad !== 8 ||
+      lx !== 128 || ly !== 128 || rx !== 128 || ry !== 128;
+}
+setInterval(() => {
+  if (!document.hidden && virtualInputActive()) send();
+}, 100);
 const phonelessButton = document.querySelector('#phoneless-play');
 const phonelessStatus = document.querySelector('#phoneless-status');
 phonelessButton.addEventListener('click', async () => {
