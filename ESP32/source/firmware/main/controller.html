@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>UARTSwitchCon Controller</title>
+<title>PadPatch Controller</title>
 <style>
   :root {
     color-scheme: dark; font: 16px system-ui; background: var(--bg); color: var(--text);
@@ -299,7 +299,7 @@
 </style>
 <main>
 <div class="game-rail">
-<h1 class="local-identity">PiShock Controller</h1>
+<h1 class="local-identity">PadPatch</h1>
 <div class="row game-selectors">
 <label>Game
 <select id="cheat-game">
@@ -484,7 +484,7 @@ a plus sign for chords, and @ for milliseconds.</p>
   </div>
 </form>
 <p>After it joins, reconnect your phone to home Wi-Fi and open the address shown above.
-The UARTSwitchCon hotspot is available for setup and recovery when Tailscale is off or home Wi-Fi is down.</p>
+The PadPatch hotspot is available for setup and recovery when Tailscale is off or home Wi-Fi is down.</p>
 </details><details id="espnow-settings"><summary>ESP-NOW discovery</summary>
 <p>Broadcast this PiShock’s address for nearby remotes. Broadcasting turns off at reboot or during phoneless play.</p>
 <button id="espnow-toggle" type="button" disabled>Enable ESP-NOW broadcast</button>
@@ -1035,7 +1035,7 @@ const cheatTokens = new Map([...buttons].map(button => [
 ]));
 cheatTokens.set('PLUS', cheatTokens.get('+'));
 cheatTokens.set('MINUS', cheatTokens.get('−'));
-const storageKey = 'uartswitchcon.cheats.v1';
+const storageKey = 'padpatch.cheats.v1';
 let cheats = [];
 let builtInCheats = [];
 let cheatGroups = [];
@@ -1074,7 +1074,7 @@ function parseCheats(text, limit = 50) {
 }
 
 const cheatGame = document.querySelector('#cheat-game');
-const gameKey = 'uartswitchcon.cheat-game';
+const gameKey = 'padpatch.cheat-game';
 const gameScheme = document.querySelector('#game-scheme');
 const gameSchemeLabel = document.querySelector('#game-scheme-label');
 const gameProfileStatus = document.querySelector('#game-profile-status');
@@ -1085,7 +1085,7 @@ try { cheatGame.value = localStorage.getItem(gameKey) || 'Vice City'; } catch {}
 if (!cheatGame.value) cheatGame.value = 'Vice City';
 
 const pinCheat = document.querySelector('#pin-cheat');
-const pinKey = 'uartswitchcon.cheat-pins.v1';
+const pinKey = 'padpatch.cheat-pins.v1';
 let pinned = new Set();
 try {
   const saved = JSON.parse(localStorage.getItem(pinKey) || '[]');
@@ -1284,7 +1284,7 @@ async function loadBuiltIn(path) {
   return parseCheats(await response.text(), 100);
 }
 const catalogURL = 'https://raw.githubusercontent.com/shelbeeely/UARTSwitchCon/master/cheats/catalog.json';
-const catalogKey = 'uartswitchcon.catalog.v1';
+const catalogKey = 'padpatch.catalog.v1';
 const catalogStatus = document.querySelector('#catalog-status');
 const refreshCheats = document.querySelector('#refresh-cheats');
 const catalogGames = ['Vice City', 'San Andreas'];
@@ -1442,7 +1442,7 @@ playCheat.addEventListener('click', async () => {
     await pending;
     if (run.signal.aborted) return;
     const response = await fetch('/sequence', {
-      method: 'POST', headers: {'X-UARTSwitchCon': '1'},
+      method: 'POST', headers: {'X-PadPatch': '1'},
       body: encodeSequence(cheat.steps, pressMs, gapMs),
       signal: AbortSignal.timeout(4000)
     });
@@ -2201,7 +2201,7 @@ function previewPhases(phases) {
 
 async function readProfileBackup() {
   const response = await fetch('/steam', {
-    method: 'POST', body: new Uint8Array([17]), headers: {'X-UARTSwitchCon': '1'},
+    method: 'POST', body: new Uint8Array([17]), headers: {'X-PadPatch': '1'},
     signal: AbortSignal.timeout(4000)
   });
   if (!response.ok) throw new Error(await response.text());
@@ -2336,7 +2336,7 @@ async function updateNearbyDevices(state) {
   nearbyFetching = true;
   try {
     const response = await fetch('/steam', {method: 'POST', body: new Uint8Array([25]),
-      headers: {'X-UARTSwitchCon': '1'}, cache: 'no-store', signal: AbortSignal.timeout(3000)});
+      headers: {'X-PadPatch': '1'}, cache: 'no-store', signal: AbortSignal.timeout(3000)});
     if (!response.ok) throw new Error(await response.text());
     const data = new Uint8Array(await response.arrayBuffer());
     if (data.length % 32 || data.length > 24 * 32) throw new Error('Invalid BLE scan response.');
@@ -2887,7 +2887,7 @@ async function updateSettings() {
 
 async function manage(path, body) {
   const response = await fetch(path, {
-    method: 'POST', body, headers: {'X-UARTSwitchCon': '1'},
+    method: 'POST', body, headers: {'X-PadPatch': '1'},
     redirect: 'error', signal: AbortSignal.timeout(3500)
   });
   if (!response.ok) throw new Error(await response.text());
@@ -2910,7 +2910,7 @@ async function saveNetwork(ssid, password) {
     await manage('/wifi', body);
     wifiForm.reset();
     networkStatus.textContent = ssid ? 'Settings saved. The device is joining Wi-Fi.' :
-      'Saved network removed. Rejoin the UARTSwitchCon hotspot.';
+      'Saved network removed. Rejoin the PadPatch hotspot.';
     setTimeout(updateSettings, 5000);
   } catch (error) {
     networkStatus.textContent = error.message;
@@ -3054,13 +3054,13 @@ installUpdate.addEventListener('click', async () => {
     const file = updateFile.files[0];
     updateStatus.textContent = file ? 'Preparing firmware…' : 'Downloading firmware from GitHub…';
     const firmware = file || await loadUpdateResource(
-      `${updateSite}OpenSwitchPad.bin?v=${availableVersion}`, 30000
+      `${updateSite}PadPatch.bin?v=${availableVersion}`, 30000
     ).then(response => response.blob());
     releaseAll();
     await pending;
     updateStatus.textContent = 'Writing the inactive firmware slot. Keep the PiShock powered.';
     const response = await fetch('/update', {
-      method: 'POST', body: firmware, headers: {'X-UARTSwitchCon': '1'},
+      method: 'POST', body: firmware, headers: {'X-PadPatch': '1'},
       redirect: 'error', signal: AbortSignal.timeout(120000)
     });
     if (!response.ok) throw new Error(await response.text());
@@ -3075,7 +3075,7 @@ installUpdate.addEventListener('click', async () => {
 
 const controllerLayout = document.querySelector('#controller-layout');
 const landscapeQuery = matchMedia('(orientation: landscape)');
-const layoutKey = 'uartswitchcon.controller-layout';
+const layoutKey = 'padpatch.controller-layout';
 try { controllerLayout.value = localStorage.getItem(layoutKey) || 'auto'; } catch {}
 if (!controllerLayout.value) controllerLayout.value = 'auto';
 function applyLayout() {
@@ -3181,7 +3181,7 @@ espnowToggle.addEventListener('click', async () => {
   espnowToggle.disabled = true;
   try {
     const response = await fetch('/espnow', {
-      method: 'POST', headers: {'X-UARTSwitchCon': '1'},
+      method: 'POST', headers: {'X-PadPatch': '1'},
       body: espnowEnabled ? '0' : '1', signal: AbortSignal.timeout(3000),
     });
     if (!response.ok) throw new Error(await response.text());
@@ -3229,7 +3229,7 @@ tailnetToggle.addEventListener('click', async () => {
   try {
     const response = await fetch('/tailnet', {
       method: 'POST', body: tailnetEnabled ? '0' : '1',
-      headers: {'X-UARTSwitchCon': '1'}, signal: AbortSignal.timeout(4000),
+      headers: {'X-PadPatch': '1'}, signal: AbortSignal.timeout(4000),
     });
     if (!response.ok) throw new Error('Settings could not be saved');
     tailnetState.textContent = 'Applying settings…';

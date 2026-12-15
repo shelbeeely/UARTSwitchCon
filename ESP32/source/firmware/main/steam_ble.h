@@ -1,5 +1,5 @@
-#ifndef UARTSWITCHCON_STEAM_BLE_H
-#define UARTSWITCHCON_STEAM_BLE_H
+#ifndef PADPATCH_STEAM_BLE_H
+#define PADPATCH_STEAM_BLE_H
 
 #include <stdbool.h>
 #include <stddef.h>

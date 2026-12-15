@@ -57,6 +57,8 @@ def package(root, destination, revision):
     for source, address in images:
         shutil.copyfile(source, destination / source.name)
         parts.append({"path": source.name, "address": address})
+    # The manifest retains the legacy path for devices already in service.
+    shutil.copyfile(application, destination / "PadPatch.bin")
     (destination / "manifest.json").write_text(
         json.dumps({"version": revision[:12], "ota": "pishock-ota-v1", "parts": parts}, indent=2) + "\n"
     )

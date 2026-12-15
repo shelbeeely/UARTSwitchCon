@@ -44,7 +44,7 @@ Expose supported operations by reading the capability response and
 querying status. Provide optional manual button actions, Switch
 pairing, Steam Controller pairing/diagnostics and relevant settings,
 and Wi-Fi and Tailscale controls if advertised. Have a separate
-Firmware view to select a trusted OpenSwitchPad.bin from SD, hash it
+Firmware view to select a trusted PadPatch.bin from SD, hash it
 incrementally, stream it in acknowledged chunks, then verify the new
 version after reconnect. Ask before updating, rebooting, confirming
 a trial, or rolling back. Provide clear status when permissions are

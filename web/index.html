@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>UARTSwitchCon Installer</title>
+<title>PadPatch Installer</title>
 <style>
   :root { color-scheme: dark; font: 17px system-ui; background: #12151e; color: #f2f2ff }
   main { max-width: 40rem; margin: auto; padding: 1.5rem }
@@ -12,10 +12,10 @@
   pre { white-space: pre-wrap; overflow: auto; max-height: 14rem }
 </style>
 <main>
-<h1>Install UARTSwitchCon</h1>
-<p>For the PiShock 2023 with ESP32-WROOM-32D and CH340G. Use Chrome on Android and a USB-C data cable.</p>
-<p>This USB installation adds the two-slot layout needed for future Wi-Fi updates. Keep the board plugged in until installation finishes.</p>
-<button id="install" disabled>Install PiShock firmware</button>
+<h1>Install PadPatch</h1>
+<p>For PiShock 2023 hardware with an ESP32-WROOM-32D and CH340G. PadPatch requires Bluetooth Classic and BLE. Use Chrome on Android and a USB-C data cable.</p>
+<p>If your PiShock already supports Wi-Fi updates, install PadPatch from its existing firmware update page. USB installation is for initial setup and recovery. Keep the board plugged in until installation finishes.</p>
+<button id="install" disabled>Install PadPatch firmware</button>
 <p id="status" role="status">Loading firmware information…</p>
 <details><summary>Installation log</summary><pre id="log"></pre></details>
 <details>
@@ -26,7 +26,7 @@
 <h2>Play from your phone</h2>
 <ol>
 <li>Reset with SW1, then open <b>Controllers → Change Grip/Order</b> on your Switch.</li>
-<li>Join the <b>UARTSwitchCon</b> Wi-Fi network with password <code>SwitchCon2023</code>. If Android reports no internet, choose to stay connected.</li>
+<li>Join the <b>PadPatch</b> Wi-Fi network with password <code>PadPatch2023</code>. If Android reports no internet, choose to stay connected.</li>
 <li>Open <a href="http://192.168.4.1/">http://192.168.4.1/</a> for the controller.</li>
 </ol>
 </main>

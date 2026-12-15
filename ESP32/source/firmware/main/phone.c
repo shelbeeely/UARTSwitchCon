@@ -1,4 +1,4 @@
-#ifdef UARTSWITCHCON_PHONE
+#ifdef PADPATCH_PHONE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -331,7 +331,7 @@ static esp_err_t restore_profile(const uint8_t *data, size_t size) {
 
 static TimerHandle_t reconnect_timer;
 static httpd_handle_t controller_server;
-static char hostname[24] = "uartswitchcon";
+static char hostname[24] = "padpatch";
 
 bool phone_switch_connected(void);
 bool phone_switch_link_busy(void);
@@ -433,7 +433,7 @@ static void start_discovery(void) {
   discovery_running = true;
   mdns_hostname_set(hostname);
   mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
-  mdns_service_add(NULL, "_uartswitchcon", "_tcp", 80, NULL, 0);
+  mdns_service_add(NULL, "_padpatch", "_tcp", 80, NULL, 0);
 }
 
 static esp_err_t reduce_local_services(void) {
@@ -657,7 +657,7 @@ static bool local_request(httpd_req_t *req) {
 static bool management_request(httpd_req_t *req) {
   char marker[2];
   return local_request(req) &&
-      httpd_req_get_hdr_value_str(req, "X-UARTSwitchCon", marker, sizeof(marker)) == ESP_OK &&
+      httpd_req_get_hdr_value_str(req, "X-PadPatch", marker, sizeof(marker)) == ESP_OK &&
       !strcmp(marker, "1");
 }
 
@@ -1090,7 +1090,7 @@ static const esp_partition_t *previous_firmware(void) {
   const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
   esp_app_desc_t info;
   if (!slot || esp_ota_get_partition_description(slot, &info) != ESP_OK ||
-      strcmp(info.project_name, "OpenSwitchPad") ||
+      strcmp(info.project_name, esp_app_get_description()->project_name) ||
       strncmp(info.version, "pishock-ota-", sizeof("pishock-ota-") - 1)) return NULL;
   esp_ota_img_states_t state;
   if (esp_ota_get_state_partition(slot, &state) == ESP_OK &&
@@ -1286,7 +1286,7 @@ static esp_err_t install_image(httpd_req_t *req) {
   if (buffer[0] != ESP_IMAGE_HEADER_MAGIC || image.magic_word != ESP_APP_DESC_MAGIC_WORD ||
       strncmp(image.project_name, running->project_name, sizeof(image.project_name)) ||
       strncmp(image.version, "pishock-ota-", sizeof("pishock-ota-") - 1)) {
-    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Select an OTA-enabled UARTSwitchCon app image");
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Select an OTA-enabled PadPatch app image");
   }
 
   esp_ota_handle_t update;
@@ -1435,8 +1435,8 @@ void phone_start(void) {
   ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
   wifi_config_t config = {
     .ap = {
-      .ssid = "UARTSwitchCon",
-      .password = "SwitchCon2023",
+      .ssid = "PadPatch",
+      .password = "PadPatch2023",
       .channel = 6,
       .max_connection = 1,
       .authmode = WIFI_AUTH_WPA2_PSK,
@@ -1445,7 +1445,7 @@ void phone_start(void) {
   ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &config));
   uint8_t mac[6];
   if (esp_wifi_get_mac(WIFI_IF_STA, mac) == ESP_OK) {
-    snprintf(hostname, sizeof(hostname), "uartswitchcon-%02x%02x%02x", mac[3], mac[4], mac[5]);
+    snprintf(hostname, sizeof(hostname), "padpatch-%02x%02x%02x", mac[3], mac[4], mac[5]);
   }
   ESP_ERROR_CHECK(esp_netif_set_hostname(sta_netif, hostname));
   ESP_ERROR_CHECK(esp_wifi_start());
