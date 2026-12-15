@@ -50,7 +50,7 @@ after uptime is a lead for BLE scan failure
 | [adc4b13](https://github.com/shelbeeely/UARTSwitchCon/pull/35) | ESP-IDF 5.5.3 | [Passed, test binary](https://github.com/shelbeeely/UARTSwitchCon/actions/runs/49422560400/artifacts/16823508880) | Hardware comparison pending |
 
 Follow [setup and recovery](README.md) and [the OTA API](../API.md).
-For an OTA-layout board, upload the app-only `OpenSwitchPad.bin`. Keep
+For an OTA-layout board, upload the app-only `PadPatch.bin` for builds already on PadPatch. The legacy artifact contains `OpenSwitchPad.bin`. Keep
 the recovery package locally. For USB recovery, use matching files from
 one build. Verify the running revision after reboot.
 

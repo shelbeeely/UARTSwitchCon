@@ -1,8 +1,8 @@
-# UARTSwitchCon local API v1
+# PadPatch local API v1
 
 Use the PiShock hotspot address `http://192.168.4.1`, the LAN IP displayed
 under **Setup**, or the device's advertised `.local` hostname. Apps can
-discover the device using the mDNS service `_uartswitchcon._tcp.local.` and
+discover the device using the mDNS service `_padpatch._tcp.local.` and
 request `GET /api/v1` to discover the paths below. It returns
 `api_version: 1`, `device: "pishock-2023"`, `controller: "switch-pro"`,
 and the endpoints. Use the advertised hostname or actual IP as the HTTP Host.
@@ -45,7 +45,7 @@ input after about 350 ms without a refresh.
 
 ## Management requests
 
-Send `X-UARTSwitchCon: 1` with `/sequence`, `/pair`, `/steam`, `/wifi`, and `/update`.
+Send `X-PadPatch: 1` with `/sequence`, `/pair`, `/steam`, `/wifi`, and `/update`.
 
 - **Sequence:** Concatenate five-byte phases. Each phase contains the first
   three bytes of an input frame and a little-endian unsigned 16-bit duration in
@@ -57,17 +57,20 @@ Send `X-UARTSwitchCon: 1` with `/sequence`, `/pair`, `/steam`, `/wifi`, and `/up
 - **Wi-Fi:** SSID byte length, password byte length, then their UTF-8 bytes.
   The SSID is at most 32 bytes. A password is empty for an open network or
   8–63 bytes. Send `00 00` to forget the saved network.
-- **Firmware:** Send the OTA-enabled PiShock `OpenSwitchPad.bin` bytes. Use
+- **Firmware:** Send the OTA-enabled PiShock `PadPatch.bin` bytes. Use
   the app image from the same build as its manifest. A successful response
   precedes a reboot. Check `/status` after reconnect to confirm the installed version.
 
 ## Agent OTA workflow
 
+Install the first PadPatch build over USB when migrating from UARTSwitchCon.
+The application name and OTA manifest identifier changed with the rename.
+
 1. Read `GET /api/v1` and `GET /status`. Verify that the device is
    `pishock-2023`. Record its current version. If a trial is pending, resolve
    it before uploading another image.
-2. Use `OpenSwitchPad.bin` from a trusted PiShock build. The expected version
-   is `pishock-ota-` followed by the 12-character revision from its manifest.
+2. Use `PadPatch.bin` from a trusted PiShock build. The expected version
+   is `padpatch-ota-` followed by the 12-character revision from its manifest.
    Upload the app binary directly, with Content-Length. The installer ZIP,
    bootloader, and merged flash images are different files.
 3. Poll status after reboot. Verify the expected version and check both
@@ -82,15 +85,15 @@ pending image early when upgrading from a build with rollback enabled.
 `POST /keep-firmware` remains available for older clients. If a new image
 cannot reach startup or serve the web UI, use the USB installer to recover.
 
-All three OTA POSTs require `X-UARTSwitchCon: 1`. For example:
+All three OTA POSTs require `X-PadPatch: 1`. For example:
 
 ```sh
 base=http://192.168.4.1
 curl --fail --max-time 5 "$base/api/v1"
 curl --fail --max-time 5 "$base/status"
-curl --fail --max-time 180 -H 'X-UARTSwitchCon: 1' \
+curl --fail --max-time 180 -H 'X-PadPatch: 1' \
   -H 'Content-Type: application/octet-stream' \
-  --data-binary @OpenSwitchPad.bin "$base/update"
+  --data-binary @PadPatch.bin "$base/update"
 # After reboot:
 curl --fail --max-time 5 "$base/status"
 ```
@@ -121,7 +124,7 @@ sequence = b"".join(
 request = Request(
     base + api["endpoints"]["sequence"],
     data=sequence,
-    headers={"X-UARTSwitchCon": "1", "Content-Type": "application/octet-stream"},
+    headers={"X-PadPatch": "1", "Content-Type": "application/octet-stream"},
 )
 with urlopen(request, timeout=5):
     pass
@@ -255,7 +258,7 @@ An `ESP_OK` send result means the driver accepted the broadcast.
 
 Send an empty `POST /phoneless` to turn off Wi-Fi, the web server, Tailscale,
 and ESP-NOW for the session. Steam BLE and Switch Classic Bluetooth stay active.
-Use the management header `X-UARTSwitchCon: 1`.
+Use the management header `X-PadPatch: 1`.
 
 Send the literal body `standby` to also allow deep sleep. This requires a saved
 Steam Controller with auto-reconnect enabled and a confirmed firmware image.

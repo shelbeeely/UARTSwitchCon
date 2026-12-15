@@ -24,13 +24,13 @@ jobs:
         working-directory: ESP32/source/firmware
         run: |
           . /opt/esp/idf/export.sh
-          idf.py -DPROJECT_VER="pishock-ota-$(printf '%.12s' "$GITHUB_SHA")" build
+          idf.py -DPROJECT_VER="padpatch-ota-$(printf '%.12s' "$GITHUB_SHA")" build
       - uses: actions/upload-artifact@v6
         with:
           name: pishock-2023
           if-no-files-found: error
           path: |
-            ESP32/source/firmware/build/OpenSwitchPad.bin
+            ESP32/source/firmware/build/PadPatch.bin
             ESP32/source/firmware/build/bootloader/bootloader.bin
             ESP32/source/firmware/build/partition_table/partition-table.bin
             ESP32/source/firmware/build/ota_data_initial.bin

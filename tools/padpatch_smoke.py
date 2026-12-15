@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise UARTSwitchCon's legacy ESP32 handshake and controller reports."""
+"""Exercise PadPatch's legacy ESP32 handshake and controller reports."""
 
 import argparse
 import time

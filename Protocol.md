@@ -1,4 +1,4 @@
-# UARTSwitchCon protocol.
+# PadPatch protocol.
 
 ### (and to an extent, SwitchInputEmulator protocol)
 

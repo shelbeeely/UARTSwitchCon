@@ -1,4 +1,4 @@
-# UARTSwitchCon project instructions
+# PadPatch project instructions
 
 Read [PiShock firmware maintenance](ESP32/MAINTAINING.md) before changing
 firmware or preparing a release. Use the documented hardware checklist

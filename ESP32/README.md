@@ -23,14 +23,14 @@ the legacy PiShock build.
 
 ### Test the migration and roll back
 
-For a PiShock already on the OTA layout, keep a copy of its working firmware
-artifact and upload only the experimental `OpenSwitchPad.bin` through the
-device’s web UI. This leaves its existing bootloader and working app slot
-in place. Bluetooth pairing and boot behavior on an existing PiShock
-require hardware verification.
+Moving from UARTSwitchCon to PadPatch requires one USB installation with the
+web installer. Legacy firmware rejects the renamed app metadata. After the
+first PadPatch install, upload only `PadPatch.bin` for Wi-Fi updates. Keep a
+copy of the legacy build if you need to recover to it over USB. Bluetooth
+pairing and boot behavior require hardware verification.
 
 In **Device → Updates → Firmware updates**, upload the recovery build's
-`OpenSwitchPad.bin` or choose **Restore previous firmware** if the desired
+`PadPatch.bin` or choose **Restore previous firmware** if the desired
 image is already in the other slot. Current builds keep the selected
 firmware without a confirmation deadline. Each OTA upload replaces the
 inactive slot. Keep your recovery binary outside the PiShock. If the web UI
@@ -40,8 +40,8 @@ files. See the [recovery build and hardware checklist](MAINTAINING.md).
 ## Connect from your phone
 
 After flashing, reset with SW1. Open Controllers → Change Grip/Order on the
-Switch. On your phone, join the WPA2 network `UARTSwitchCon` with password
-`SwitchCon2023`, choose to stay connected if prompted, and open
+Switch. On your phone, join the WPA2 network `PadPatch` with password
+`PadPatch2023`, choose to stay connected if prompted, and open
 `http://192.168.4.1/`. The network accepts one station and the page runs
 entirely on the board. Use it in a trusted area since the default password is
 public. The firmware releases held inputs after about 350 ms without updates.
@@ -92,7 +92,7 @@ whether the game accepted each code.
 
 ### Join home Wi-Fi and pair from the controller page
 
-1. Join the UARTSwitchCon hotspot and open `http://192.168.4.1/`.
+1. Join the PadPatch hotspot and open `http://192.168.4.1/`.
 2. Open **Wi-Fi and Switch pairing**, enter your 2.4 GHz network credentials,
    and tap **Save and join**. The device saves the network and reconnects on boot.
 3. When a home-network address appears, join that network from your phone and
@@ -118,8 +118,8 @@ press can trigger pairing.
 
 Install the OTA-capable build once over USB. The migration writes the
 bootloader at `0x1000`, `partitions_pishock_ota.bin` at `0x10000`,
-`ota_data_initial.bin` at `0x18000`, and `OpenSwitchPad.bin` at `0x20000`.
-The previous UARTSwitchCon settings partition keeps its address and size.
+`ota_data_initial.bin` at `0x18000`, and `PadPatch.bin` at `0x20000`.
+The existing settings partition keeps its address and size.
 Use all four files from the same build. The Pages installer selects them
 automatically.
 
@@ -127,7 +127,7 @@ Join home Wi-Fi and open **Firmware updates** on the device page. Tap
 **Check for updates** and **Install update**. Your browser downloads the
 PiShock application from GitHub Pages and uploads it to the board. With no
 internet connection, choose an already downloaded OTA-capable
-`OpenSwitchPad.bin` in the same section. Keep the unit powered until it
+`PadPatch.bin` in the same section. Keep the unit powered until it
 reboots.
 
 The updater validates the app and writes the inactive slot before selecting

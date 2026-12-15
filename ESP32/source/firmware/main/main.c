@@ -32,16 +32,16 @@
 #include "nvs_flash.h"
 #include "steam_ble.h"
 
-// Set UARTSWITCHCON_LED_GPIO only for boards with a dedicated status LED.
-#ifdef UARTSWITCHCON_LED_GPIO
-#define LED_GPIO UARTSWITCHCON_LED_GPIO
+// Set PADPATCH_LED_GPIO only for boards with a dedicated status LED.
+#ifdef PADPATCH_LED_GPIO
+#define LED_GPIO PADPATCH_LED_GPIO
 #endif
 
 #define PRO_CON 0x03
 #define JOYCON_L 0x01
 #define JOYCON_R 0x02
 
-#ifdef UARTSWITCHCON_PRO_CONTROLLER
+#ifdef PADPATCH_PRO_CONTROLLER
 #define CONTROLLER_TYPE PRO_CON
 #else
 #define CONTROLLER_TYPE JOYCON_L
@@ -171,7 +171,7 @@ void send_byte(uint8_t data) {
   ESP_LOGI("uart out", "%X", data);
 }
 
-#ifdef UARTSWITCHCON_PHONE
+#ifdef PADPATCH_PHONE
 static bool phone_reports_enabled;
 static bool switch_connecting;
 static uint8_t output_hosts[2][6], output_active[6];
@@ -318,7 +318,7 @@ bool phone_read(uint8_t input[7]);
 #endif
 
 static void uart_task() {
-#ifdef UARTSWITCHCON_PHONE
+#ifdef PADPATCH_PHONE
   bool phone_active = false;
   TickType_t last_input = 0;
   State_t serial_state = OUT_OF_SYNC;
@@ -328,7 +328,7 @@ static void uart_task() {
   // uart_flush(UART_NUM);
   while (1) {
     int len = uart_read_bytes(UART_NUM, uart_data, BUF_SIZE, pdMS_TO_TICKS(1));
-#ifdef UARTSWITCHCON_PHONE
+#ifdef PADPATCH_PHONE
     uint8_t input[7] = {0, 0, A_DPAD_CENTER, 128, 128, 128, 128};
     bool received = phone_read(input);
     bool expired = phone_active &&
@@ -742,7 +742,7 @@ static void uart_task() {
         (cy_send != 128 && cy_send != 127))
       ESP_LOGD("debug", "lx: %d, ly: %d, cx: %d, cy: %d\n", lx_send, ly_send,
                cx_send, cy_send);
-#ifdef UARTSWITCHCON_PHONE
+#ifdef PADPATCH_PHONE
     if (expired && !received) uart_state = serial_state;
 #endif
   }
@@ -763,7 +763,7 @@ void send_buttons() {
   xSemaphoreTake(xSemaphore, portMAX_DELAY);
   report30[0] = timer;
   dummy[0] = timer;
-#ifdef UARTSWITCHCON_PHONE
+#ifdef PADPATCH_PHONE
   const int capacity = steam_battery_percent();
   const unsigned level = capacity < 0 ? 8 : capacity == 0 ? 0 :
       capacity <= 10 ? 2 : capacity <= 30 ? 4 : capacity <= 70 ? 6 : 8;
@@ -789,14 +789,14 @@ void send_buttons() {
   if (timer == 255) timer = 0;
 
   bool reports_enabled = uart_state == SYNCED || uart_state == CHOCO_SYNCED;
-#ifdef UARTSWITCHCON_PHONE
+#ifdef PADPATCH_PHONE
   reports_enabled = reports_enabled || phone_reports_enabled;
 #endif
   if (reports_enabled && (paired || connected)) {
     // ESP_LOGI("AAAAAAAA", "AAAAAA");
     const esp_err_t result = esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA, 0x30,
                                                         sizeof(report30), report30);
-#ifdef UARTSWITCHCON_PHONE
+#ifdef PADPATCH_PHONE
     if (result == ESP_OK) {
       last_switch_buttons = report30[2] | ((uint32_t)report30[3] << 8) | ((uint32_t)report30[4] << 16);
       last_switch_report_at = xTaskGetTickCount();
@@ -1053,7 +1053,7 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
       esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
 
       xSemaphoreTake(xSemaphore, portMAX_DELAY);
-#ifdef UARTSWITCHCON_PHONE
+#ifdef PADPATCH_PHONE
       switch_connecting = false;
       if (output_selected && memcmp(bd_addr, output_hosts[output_selected - 1], sizeof(output_active))) {
         output_rejected = true;
@@ -1071,14 +1071,14 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
       break;
     case ESP_HIDD_CONN_STATE_CONNECTING:
       ESP_LOGI(TAG, "connecting");
-#ifdef UARTSWITCHCON_PHONE
+#ifdef PADPATCH_PHONE
       xSemaphoreTake(xSemaphore, portMAX_DELAY);
       switch_connecting = true;
       xSemaphoreGive(xSemaphore);
 #endif
       break;
     case ESP_HIDD_CONN_STATE_DISCONNECTED:
-#ifdef UARTSWITCHCON_PHONE
+#ifdef PADPATCH_PHONE
       switch_report_seen = false;
 #endif
       ESP_LOGI(TAG, "disconnected from %02x:%02x:%02x:%02x:%02x:%02x",
@@ -1089,7 +1089,7 @@ void connection_cb(esp_bd_addr_t bd_addr, esp_hidd_connection_state_t state) {
       esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
       xSemaphoreTake(xSemaphore, portMAX_DELAY);
       connected = false;
-#ifdef UARTSWITCHCON_PHONE
+#ifdef PADPATCH_PHONE
       switch_connecting = false;
       memset(output_active, 0, sizeof(output_active));
 #endif
@@ -1308,7 +1308,7 @@ static void esp_bt_gap_cb(esp_bt_gap_cb_event_t event,
                  param->auth_cmpl.device_name);
         esp_log_buffer_hex(SPP_TAG, param->auth_cmpl.bda, ESP_BD_ADDR_LEN);
       } else {
-#ifdef UARTSWITCHCON_PHONE
+#ifdef PADPATCH_PHONE
         xSemaphoreTake(xSemaphore, portMAX_DELAY);
         output_auth_error = param->auth_cmpl.stat;
         xSemaphoreGive(xSemaphore);
@@ -1324,7 +1324,7 @@ static void esp_bt_gap_cb(esp_bt_gap_cb_event_t event,
   }
 }
 void app_main() {
-#ifdef UARTSWITCHCON_PHONE
+#ifdef PADPATCH_PHONE
   // An OTA upgrade from an older build can leave this image pending under
   // the installed bootloader. Confirm before initializing any peripherals.
   esp_ota_img_states_t image_state;
@@ -1434,7 +1434,7 @@ void app_main() {
                                         &report_task, 0) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
   ESP_ERROR_CHECK(esp_bt_hid_device_init());
 
-#ifdef UARTSWITCHCON_PHONE
+#ifdef PADPATCH_PHONE
   steam_init();
   phone_start();
   // GPIO0 is SW2 on the PiShock. Configure it only after normal boot.
