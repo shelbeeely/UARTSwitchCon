@@ -16,7 +16,7 @@ jobs:
   build:
     name: Build PiShock 2023
     runs-on: ubuntu-24.04
-    container: espressif/idf:v5.5.2
+    container: espressif/idf:v5.5.3
     steps:
       - uses: actions/checkout@v5
       - name: Build firmware
