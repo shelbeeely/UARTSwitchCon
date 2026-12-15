@@ -27,11 +27,11 @@ def package(root, destination, revision):
     slot, slot_size = entries[0, 0x10]
     backup, backup_size = entries[0, 0x11]
     otadata, otadata_size = entries[1, 0]
-    application = build / "PadPatch.bin"
+    application = build / "OpenSwitchPad.bin"
     with application.open("rb") as image:
         image.seek(48)  # App descriptor version field.
         version = image.read(32).partition(bytes(1))[0]
-    if version != ("padpatch-ota-" + revision[:12]).encode():
+    if version != ("pishock-ota-" + revision[:12]).encode():
         raise ValueError("Firmware version does not match the installer manifest")
     if application.stat().st_size > min(slot_size, backup_size):
         raise ValueError("Application image exceeds an OTA slot")
@@ -57,8 +57,10 @@ def package(root, destination, revision):
     for source, address in images:
         shutil.copyfile(source, destination / source.name)
         parts.append({"path": source.name, "address": address})
+    # The manifest retains the legacy path for devices already in service.
+    shutil.copyfile(application, destination / "PadPatch.bin")
     (destination / "manifest.json").write_text(
-        json.dumps({"version": revision[:12], "ota": "padpatch-ota-v1", "parts": parts}, indent=2) + "\n"
+        json.dumps({"version": revision[:12], "ota": "pishock-ota-v1", "parts": parts}, indent=2) + "\n"
     )
 
 

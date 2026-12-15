@@ -1090,8 +1090,8 @@ static const esp_partition_t *previous_firmware(void) {
   const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
   esp_app_desc_t info;
   if (!slot || esp_ota_get_partition_description(slot, &info) != ESP_OK ||
-      strcmp(info.project_name, "PadPatch") ||
-      strncmp(info.version, "padpatch-ota-", sizeof("padpatch-ota-") - 1)) return NULL;
+      strcmp(info.project_name, esp_app_get_description()->project_name) ||
+      strncmp(info.version, "pishock-ota-", sizeof("pishock-ota-") - 1)) return NULL;
   esp_ota_img_states_t state;
   if (esp_ota_get_state_partition(slot, &state) == ESP_OK &&
       (state == ESP_OTA_IMG_INVALID || state == ESP_OTA_IMG_ABORTED)) return NULL;
@@ -1285,7 +1285,7 @@ static esp_err_t install_image(httpd_req_t *req) {
   const esp_app_desc_t *running = esp_app_get_description();
   if (buffer[0] != ESP_IMAGE_HEADER_MAGIC || image.magic_word != ESP_APP_DESC_MAGIC_WORD ||
       strncmp(image.project_name, running->project_name, sizeof(image.project_name)) ||
-      strncmp(image.version, "padpatch-ota-", sizeof("padpatch-ota-") - 1)) {
+      strncmp(image.version, "pishock-ota-", sizeof("pishock-ota-") - 1)) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Select an OTA-enabled PadPatch app image");
   }
 

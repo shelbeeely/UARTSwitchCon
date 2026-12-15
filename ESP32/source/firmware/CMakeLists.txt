@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 set(COMPONENTS main)
 if(NOT DEFINED PROJECT_VER)
-    set(PROJECT_VER "padpatch-ota-local")
+    set(PROJECT_VER "pishock-ota-local")
 endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(PadPatch)
+project(OpenSwitchPad) # OTA app identity used by installed PiShock firmware
 
 # The pinned MicroLink build targets boards with more internal RAM. Keep these
 # limits local to PiShock; fail configuration if upstream changes the header.

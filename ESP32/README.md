@@ -23,11 +23,11 @@ the legacy PiShock build.
 
 ### Test the migration and roll back
 
-Moving from UARTSwitchCon to PadPatch requires one USB installation with the
-web installer. Legacy firmware rejects the renamed app metadata. After the
-first PadPatch install, upload only `PadPatch.bin` for Wi-Fi updates. Keep a
-copy of the legacy build if you need to recover to it over USB. Bluetooth
-pairing and boot behavior require hardware verification.
+An already OTA-capable PiShock can move to PadPatch through the existing web
+updater. It can also upload the app-only `PadPatch.bin` from the published
+installer or `OpenSwitchPad.bin` from the firmware artifact. Keep a recovery
+copy of the previous build. Bluetooth pairing and boot behavior require
+hardware verification.
 
 In **Device → Updates → Firmware updates**, upload the recovery build's
 `PadPatch.bin` or choose **Restore previous firmware** if the desired
@@ -118,7 +118,7 @@ press can trigger pairing.
 
 Install the OTA-capable build once over USB. The migration writes the
 bootloader at `0x1000`, `partitions_pishock_ota.bin` at `0x10000`,
-`ota_data_initial.bin` at `0x18000`, and `PadPatch.bin` at `0x20000`.
+`ota_data_initial.bin` at `0x18000`, and the app image at `0x20000`.
 The existing settings partition keeps its address and size.
 Use all four files from the same build. The Pages installer selects them
 automatically.

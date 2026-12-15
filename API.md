@@ -63,14 +63,15 @@ Send `X-PadPatch: 1` with `/sequence`, `/pair`, `/steam`, `/wifi`, and `/update`
 
 ## Agent OTA workflow
 
-Install the first PadPatch build over USB when migrating from UARTSwitchCon.
-The application name and OTA manifest identifier changed with the rename.
+OTA-capable UARTSwitchCon devices can install PadPatch using the existing
+update page. The firmware keeps its internal OTA app identity, version
+prefix, and manifest format so the installed updater accepts it.
 
 1. Read `GET /api/v1` and `GET /status`. Verify that the device is
    `pishock-2023`. Record its current version. If a trial is pending, resolve
    it before uploading another image.
 2. Use `PadPatch.bin` from a trusted PiShock build. The expected version
-   is `padpatch-ota-` followed by the 12-character revision from its manifest.
+   is `pishock-ota-` followed by the 12-character revision from its manifest.
    Upload the app binary directly, with Content-Length. The installer ZIP,
    bootloader, and merged flash images are different files.
 3. Poll status after reboot. Verify the expected version and check both
