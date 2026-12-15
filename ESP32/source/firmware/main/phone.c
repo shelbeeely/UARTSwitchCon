@@ -999,11 +999,11 @@ static esp_err_t steam_control(httpd_req_t *req) {
       (command == 21 && size != 2) ||
       (command == 22 && size != 4) ||
       ((command == 23 || command == 28 || command == 29 || command == 30) && size != 2) ||
-      ((command == 26 || command == 27) && size != 1 + STEAM_CHIME_TUNING_SIZE) ||
+      ((command == 26 || command == 27 || command == 38) && size != 1 + STEAM_CHIME_TUNING_SIZE) ||
       (command == 31 && size != 3) ||
       (command == 32 && size != 3) ||
       ((command == 34 || command == 36 || command == 37) && size != 2) ||
-      (command != 36 && command != 37 && command != 32 && command != 34 && command != 31 && command != 26 && command != 27 && command != 0 && command != 9 && command != 10 && command != 12 && command != 13 && command != 14 && command != 15 && command != 16 && command != 21 && command != 22 && command != 23 && command != 28 && command != 29 && command != 30 && size != 1)) {
+      (command != 38 && command != 36 && command != 37 && command != 32 && command != 34 && command != 31 && command != 26 && command != 27 && command != 0 && command != 9 && command != 10 && command != 12 && command != 13 && command != 14 && command != 15 && command != 16 && command != 21 && command != 22 && command != 23 && command != 28 && command != 29 && command != 30 && size != 1)) {
     return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Steam Controller payload");
   }
   xSemaphoreTake(profile_lock, portMAX_DELAY);
@@ -1071,6 +1071,7 @@ static esp_err_t steam_control(httpd_req_t *req) {
       break;
     case 36: result = phone_save_host(body[1]); break;
     case 37: result = phone_select_host(body[1]); break;
+    case 38: result = steam_jingle_sweep(body + 1); break;
     default: result = ESP_ERR_INVALID_ARG; break;
   }
   xSemaphoreGive(profile_lock);

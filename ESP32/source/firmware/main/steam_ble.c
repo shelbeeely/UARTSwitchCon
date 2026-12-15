@@ -1,3 +1,4 @@
+#include <limits.h>
 #include "steam_ble.h"
 
 #include <stdlib.h>
@@ -117,8 +118,10 @@ static const jingle_t default_jingle = {.tracks = {
       59, 48, 4,
   }},
 }};
+enum { JINGLE_MIN_PITCH = 24, JINGLE_MAX_PITCH = 107 };
+// C1 through B1 half periods in microseconds, scaled down for higher octaves.
 static const uint16_t half_period_us[] = {
-  3822, 3608, 3405, 3214, 3034, 2863, 2703, 2551, 2408, 2273, 2145, 2025,
+  15289, 14431, 13621, 12856, 12135, 11454, 10811, 10204, 9631, 9091, 8581, 8099,
 };
 static volatile bool jingle_autoplay = true;
 static volatile bool jingle_custom;
@@ -786,7 +789,7 @@ static bool valid_jingle(const uint8_t *notes, size_t size) {
   for (size_t i = 0; i < size; i += 3) {
     const unsigned pitch = notes[i];
     const unsigned duration = read16(notes + i + 1);
-    if ((pitch && (pitch < 48 || pitch > 84)) || duration < 50 || duration > 4000) return false;
+    if ((pitch && (pitch < JINGLE_MIN_PITCH || pitch > JINGLE_MAX_PITCH)) || duration < 50 || duration > 4000) return false;
     pitched |= pitch != 0;
     total += duration;
   }
@@ -872,15 +875,47 @@ esp_err_t steam_jingle_save(const uint8_t *notes, size_t size) {
   return result;
 }
 
-esp_err_t steam_jingle_preview(const uint8_t *tuning) {
+enum {
+  JINGLE_SWEEP_NOTE_MS = 160,
+  JINGLE_SWEEP_NOTES = JINGLE_MAX_PITCH - JINGLE_MIN_PITCH + 1,
+  JINGLE_SWEEP_RIGHT_DELAY_MS = JINGLE_SWEEP_NOTES * JINGLE_SWEEP_NOTE_MS + 500,
+};
+_Static_assert((JINGLE_SWEEP_NOTES + 1) * 3 <= STEAM_JINGLE_TRACK_BYTES, "Pitch sweep exceeds track capacity");
+
+static esp_err_t queue_jingle_preview(const uint8_t *tuning, bool sweep) {
   if (!valid_tuning(tuning)) return ESP_ERR_INVALID_ARG;
   if (state != READY || !pending_jingle || !jingle_worker) return ESP_ERR_INVALID_STATE;
   jingle_request_t request = {.link = link_generation};
-  if (xQueuePeek(saved_jingle, &request.score, 0) != pdTRUE) return ESP_ERR_INVALID_STATE;
+  if (sweep) {
+    jingle_track_t *right = &request.score.tracks[RIGHT_PAD];
+    // Start the right track with a rest covering the left sweep and the pause.
+    right->notes[1] = JINGLE_SWEEP_RIGHT_DELAY_MS & 0xff;
+    right->notes[2] = JINGLE_SWEEP_RIGHT_DELAY_MS >> 8;
+    right->length = 3;
+    for (unsigned pad = 0; pad < PAD_COUNT; ++pad) {
+      jingle_track_t *track = &request.score.tracks[pad];
+      for (unsigned pitch = JINGLE_MIN_PITCH; pitch <= JINGLE_MAX_PITCH; ++pitch) {
+        track->notes[track->length++] = pitch;
+        track->notes[track->length++] = JINGLE_SWEEP_NOTE_MS & 0xff;
+        track->notes[track->length++] = JINGLE_SWEEP_NOTE_MS >> 8;
+      }
+    }
+  } else if (xQueuePeek(saved_jingle, &request.score, 0) != pdTRUE) {
+    return ESP_ERR_INVALID_STATE;
+  }
   memcpy(request.tuning, tuning, sizeof(request.tuning));
+  if (sweep) request.tuning[0] = 100;
   xQueueOverwrite(pending_jingle, &request);
   xTaskNotifyGive(jingle_worker);
   return ESP_OK;
+}
+
+esp_err_t steam_jingle_preview(const uint8_t *tuning) {
+  return queue_jingle_preview(tuning, false);
+}
+
+esp_err_t steam_jingle_sweep(const uint8_t *tuning) {
+  return queue_jingle_preview(tuning, true);
 }
 
 esp_err_t steam_jingle_play(void) {
@@ -896,11 +931,16 @@ static unsigned tuned_time(unsigned time, unsigned tempo) {
 static esp_err_t play_note(unsigned pad, unsigned pitch, unsigned duration,
                            const uint8_t *tuning) {
   if (!pitch) return ESP_OK;
+  const unsigned semitones = pitch - JINGLE_MIN_PITCH;
+  const unsigned octave_scale = 1U << (semitones / 12);
+  const unsigned period = (half_period_us[semitones % 12] + octave_scale / 2) / octave_scale;
+  const unsigned cycle_us = 2 * period;
+  const unsigned duration_us = duration * 1000;
+  if (duration_us < cycle_us) return ESP_OK;
   const unsigned gap = tuning[3] < duration / 2 ? tuning[3] : duration / 2;
-  const unsigned semitones = pitch - 48;
-  const unsigned period = half_period_us[semitones % 12] >> (semitones / 12);
-  const unsigned cycles = (duration - gap) * 1000 / period / 2;
-  if (!cycles) return ESP_OK;
+  unsigned cycles = (duration_us - gap * 1000) / cycle_us;
+  // Short bass notes may need some of the configured gap to fit one cycle.
+  if (!cycles) cycles = 1;
   uint8_t command[] = {0x8f, 8, pad, period, period >> 8, period, period >> 8,
                        cycles, cycles >> 8, (uint8_t)((int)tuning[1 + pad] - 24)};
   return feature(command, sizeof(command));
@@ -912,12 +952,12 @@ static void play_score(const jingle_request_t *request) {
   unsigned due[PAD_COUNT] = {0};
   while (state == READY && link_generation == request->link) {
     // Drain the next note onset across both tracks on one shared clock.
-    unsigned next = STEAM_JINGLE_MAX_MS + 1;
+    unsigned next = UINT_MAX;
     for (unsigned pad = 0; pad < PAD_COUNT; ++pad) {
       const jingle_track_t *track = &request->score.tracks[pad];
       if (index[pad] < track->length && due[pad] < next) next = due[pad];
     }
-    const bool finished = next > STEAM_JINGLE_MAX_MS;
+    const bool finished = next == UINT_MAX;
     if (finished) next = due[LEFT_PAD] > due[RIGHT_PAD] ? due[LEFT_PAD] : due[RIGHT_PAD];
     const TickType_t elapsed = xTaskGetTickCount() - start;
     const TickType_t target = pdMS_TO_TICKS(tuned_time(next, request->tuning[0]));
