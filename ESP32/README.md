@@ -232,8 +232,9 @@ reboots. The stock power-on and shutdown sounds remain under Valve firmware cont
 Use an uncompressed partwise MusicXML file with one melody per part. A single
 part plays on the left. For two parts at a shared tempo, name them Left and
 Right to select the pads, or order the lead (right) first and accompaniment
-(left) second. Ties and rests are supported. Each part supports pitches C3–C6,
+(left) second. Ties and rests are supported. Each part accepts pitches C1–B7 (~33–3951 Hz),
 50–4000 ms per note or rest, and up to 96 notes or rests within 15 seconds.
+Pitch audibility varies across the range because the trackpads generate the sound.
 
 ### Game profiles
 

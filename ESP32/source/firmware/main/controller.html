@@ -2513,13 +2513,14 @@ function musicXmlTrack(part, tempo) {
       const ms = Math.round(end) - Math.round(elapsed);
       elapsed = end;
       const pitch = item.querySelector('pitch');
-      const midi = item.querySelector('rest') ? 0 :
+      const isRest = !!item.querySelector('rest');
+      const midi = isRest ? 0 :
         (Number(pitch?.querySelector('octave')?.textContent) + 1) * 12 +
         pitches[pitch?.querySelector('step')?.textContent] +
         Number(pitch?.querySelector('alter')?.textContent ?? 0);
       if (!Number.isFinite(ms) || ms <= 0 || divisions <= 0 || tempo <= 0 ||
-          !Number.isInteger(midi) || (midi !== 0 && (midi < 48 || midi > 84))) {
-        throw new Error('Use pitches from C3 to C6 and a valid tempo and duration.');
+          !Number.isInteger(midi) || (!isRest && (midi < 24 || midi > 107))) {
+        throw new Error('Use pitches from C1 to B7 and a valid tempo and duration.');
       }
       const continues = tied && item.querySelector('tie[type="stop"]') &&
         notes[notes.length - 1]?.midi === midi;

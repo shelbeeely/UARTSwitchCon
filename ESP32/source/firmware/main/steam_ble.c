@@ -117,8 +117,10 @@ static const jingle_t default_jingle = {.tracks = {
       59, 48, 4,
   }},
 }};
+enum { JINGLE_MIN_PITCH = 24, JINGLE_MAX_PITCH = 107 };
+// C1 through B1 half periods in microseconds, scaled down for higher octaves.
 static const uint16_t half_period_us[] = {
-  3822, 3608, 3405, 3214, 3034, 2863, 2703, 2551, 2408, 2273, 2145, 2025,
+  15289, 14431, 13621, 12856, 12135, 11454, 10811, 10204, 9631, 9091, 8581, 8099,
 };
 static volatile bool jingle_autoplay = true;
 static volatile bool jingle_custom;
@@ -786,7 +788,7 @@ static bool valid_jingle(const uint8_t *notes, size_t size) {
   for (size_t i = 0; i < size; i += 3) {
     const unsigned pitch = notes[i];
     const unsigned duration = read16(notes + i + 1);
-    if ((pitch && (pitch < 48 || pitch > 84)) || duration < 50 || duration > 4000) return false;
+    if ((pitch && (pitch < JINGLE_MIN_PITCH || pitch > JINGLE_MAX_PITCH)) || duration < 50 || duration > 4000) return false;
     pitched |= pitch != 0;
     total += duration;
   }
@@ -896,11 +898,16 @@ static unsigned tuned_time(unsigned time, unsigned tempo) {
 static esp_err_t play_note(unsigned pad, unsigned pitch, unsigned duration,
                            const uint8_t *tuning) {
   if (!pitch) return ESP_OK;
+  const unsigned semitones = pitch - JINGLE_MIN_PITCH;
+  const unsigned octave_scale = 1U << (semitones / 12);
+  const unsigned period = (half_period_us[semitones % 12] + octave_scale / 2) / octave_scale;
+  const unsigned cycle_us = 2 * period;
+  const unsigned duration_us = duration * 1000;
+  if (duration_us < cycle_us) return ESP_OK;
   const unsigned gap = tuning[3] < duration / 2 ? tuning[3] : duration / 2;
-  const unsigned semitones = pitch - 48;
-  const unsigned period = half_period_us[semitones % 12] >> (semitones / 12);
-  const unsigned cycles = (duration - gap) * 1000 / period / 2;
-  if (!cycles) return ESP_OK;
+  unsigned cycles = (duration_us - gap * 1000) / cycle_us;
+  // Short bass notes may need some of the configured gap to fit one cycle.
+  if (!cycles) cycles = 1;
   uint8_t command[] = {0x8f, 8, pad, period, period >> 8, period, period >> 8,
                        cycles, cycles >> 8, (uint8_t)((int)tuning[1 + pad] - 24)};
   return feature(command, sizeof(command));
