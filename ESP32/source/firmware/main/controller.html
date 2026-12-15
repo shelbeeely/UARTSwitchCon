@@ -715,6 +715,7 @@ The UARTSwitchCon hotspot is available for setup and recovery when Tailscale is 
 <label>Import MusicXML <input id="chime-file" type="file" accept=".musicxml,.xml"></label>
 <div class="actions">
   <button id="chime-preview" type="button" disabled>Preview chime</button>
+  <button id="chime-sweep" type="button" disabled>Play pitch sweep (C1–B7)</button>
   <button id="chime-save-tuning" type="button" disabled>Save tuning</button>
   <button id="chime-reset-tuning" type="button">Reset tuning</button>
   <button id="chime-default" type="button" disabled>Restore default</button>
@@ -2433,6 +2434,7 @@ steamRumble.addEventListener('change', () => steamCommand(steamRumble.checked ? 
 const chimeStatus = document.querySelector('#chime-status');
 const chimeAuto = document.querySelector('#chime-auto');
 const chimePreview = document.querySelector('#chime-preview');
+const chimeSweep = document.querySelector('#chime-sweep');
 const chimeFile = document.querySelector('#chime-file');
 const chimeDefault = document.querySelector('#chime-default');
 const chimeTuning = [...document.querySelectorAll('#chime-tuning input')];
@@ -2556,6 +2558,10 @@ document.querySelector('#chime-reset-tuning').addEventListener('click', () => {
 chimePreview.addEventListener('click', () => {
   const body = chimeTuningBody(26);
   if (body) void chimeCommand(body, 'Chime preview requested.');
+});
+chimeSweep.addEventListener('click', () => {
+  const body = chimeTuningBody(38);
+  if (body) void chimeCommand(body, 'Pitch sweep queued. Left pad, then right pad. About 27 seconds total.');
 });
 chimeSaveTuning.addEventListener('click', async () => {
   const body = chimeTuningBody(27);
@@ -2851,7 +2857,7 @@ async function updateSettings() {
     showGyroAim(data);
     steamRumble.checked = Boolean(data.steam_rumble);
     chimeAuto.checked = Boolean(data.steam_chime_auto);
-    chimePreview.disabled = data.steam !== 'ready';
+    chimePreview.disabled = chimeSweep.disabled = data.steam !== 'ready';
     if (!chimeTuningDirty && !chimeSaving && Array.isArray(data.steam_chime_tuning)) {
       setChimeTuning(data.steam_chime_tuning);
     }

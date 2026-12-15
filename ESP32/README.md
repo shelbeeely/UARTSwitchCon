@@ -235,6 +235,9 @@ Right to select the pads, or order the lead (right) first and accompaniment
 (left) second. Ties and rests are supported. Each part accepts pitches C1–B7 (~33–3951 Hz),
 50–4000 ms per note or rest, and up to 96 notes or rests within 15 seconds.
 Pitch audibility varies across the range because the trackpads generate the sound.
+With the controller connected, select **Play pitch sweep (C1–B7)** under
+**Connection chime** to play all 84 pitches in ascending order on the left pad,
+pause for half a second, then repeat on the right pad. Playback takes about 27 seconds.
 
 ### Game profiles
 

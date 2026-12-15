@@ -89,6 +89,7 @@ esp_err_t steam_jingle_save(const uint8_t *notes, size_t size);
 void steam_jingle_get_tuning(uint8_t tuning[STEAM_CHIME_TUNING_SIZE]);
 esp_err_t steam_jingle_set_tuning(const uint8_t *tuning);
 esp_err_t steam_jingle_preview(const uint8_t *tuning);
+esp_err_t steam_jingle_sweep(const uint8_t *tuning);
 esp_err_t steam_jingle_play(void);
 esp_err_t steam_pair(const uint8_t *address);
 const char *steam_status(void);
