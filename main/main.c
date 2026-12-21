@@ -41,7 +41,7 @@ static struct ble_gatt_svc svcs[MAX_SVC];
 static struct { struct ble_gatt_chr chr; unsigned svc; uint16_t cccd; } chrs[MAX_CHR];
 static unsigned ns,nc,si,ci;
 static uint16_t control=0, notify=0;
-static volatile bool ready;
+static volatile bool ready, fingerprinted;
 extern const char index_html_start[] asm("_binary_index_html_start");
 extern int ble_gap_read_rem_ver_info(uint16_t,uint8_t*,uint16_t*,uint16_t*) __attribute__((weak));
 
@@ -81,7 +81,8 @@ static void chars_next(void){
 static int dsc_cb(uint16_t c,const struct ble_gatt_error *e,uint16_t chr_val,const struct ble_gatt_dsc *d,void *arg){
  if(c!=conn)return 0;
  if(e->status==0 && d){char u[BLE_UUID_STR_LEN];ble_uuid_to_str(&d->uuid.u,u);logf_("DESC %s h=%04X parent=%04X",u,d->handle,chr_val);if(d->uuid.u.type==BLE_UUID_TYPE_16 && d->uuid.u16.value==0x2902)chrs[ci].cccd=d->handle;return 0;}
- if(e->status!=BLE_HS_EDONE)logf_("Descriptor error %d",e->status);ci++;desc_next();return 0;
+ if(e->status!=BLE_HS_EDONE){logf_("Descriptor error %d",e->status);}
+ ci++;desc_next();return 0;
 }
 static void desc_next(void){
  while(ci<nc){uint16_t start=chrs[ci].chr.val_handle,end=svcs[chrs[ci].svc].end_handle;
@@ -114,7 +115,7 @@ static int gap(struct ble_gap_event *e,void *arg){
  case BLE_GAP_EVENT_CONNECT:
   connecting=false;scanning=false;
   if(e->connect.status){logf_("Connection failed %d",e->connect.status);break;}
-  conn=e->connect.conn_handle;if(!auto_connect){ble_gap_terminate(conn,0x13);break;}ns=nc=0;control=notify=0;mtu=23;ready=false;busy=true;logf_("Connected handle=%u",conn);
+  conn=e->connect.conn_handle;if(!auto_connect){ble_gap_terminate(conn,0x13);break;}ns=nc=0;control=notify=0;mtu=23;ready=false;fingerprinted=false;busy=true;logf_("Connected handle=%u",conn);
   if(ble_gattc_disc_all_svcs(conn,svc_cb,NULL)){busy=false;logf_("Service discovery could not start");}
   break;
  case BLE_GAP_EVENT_DISCONNECT:logf_("Disconnected reason=%d",e->disconnect.reason);conn=NONE;ready=busy=connecting=scanning=false;break;
@@ -131,7 +132,9 @@ static int start_scan(void){
  connecting=scanning=true;int rc=ble_gap_disc(own_type,10000,&p,gap,NULL);if(rc)connecting=scanning=false;return rc;
 }
 static void reconnect_task(void *p){
- while(1){if(auto_connect && synced && conn==NONE && !scanning && !connecting)start_scan();vTaskDelay(pdMS_TO_TICKS(4000));}
+ while(1){if(auto_connect && synced && conn==NONE && !scanning && !connecting)start_scan();
+ if(conn!=NONE && ready && !busy && !fingerprinted){fingerprinted=true;fingerprint();}
+ vTaskDelay(pdMS_TO_TICKS(4000));}
 }
 static int mtu_cb(uint16_t c,const struct ble_gatt_error *e,uint16_t value,void *arg){if(!e->status)mtu=value;logf_("MTU result=%d value=%u",e->status,value);busy=false;return 0;}
 static esp_err_t fail(httpd_req_t *r,const char *s){return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,s);}
@@ -139,7 +142,8 @@ static esp_err_t index_get(httpd_req_t *r){httpd_resp_set_type(r,"text/html");re
 static esp_err_t logs_get(httpd_req_t *r){httpd_resp_set_type(r,"text/plain");char *copy=malloc(sizeof history);if(!copy)return ESP_FAIL;xSemaphoreTake(lock,portMAX_DELAY);memcpy(copy,history,used+1);xSemaphoreGive(lock);esp_err_t res=httpd_resp_sendstr(r,copy);free(copy);return res;}
 static const esp_partition_t *previous(void){
  const esp_partition_t *p=esp_ota_get_next_update_partition(NULL);esp_app_desc_t d;
- if(p && esp_ota_get_partition_description(p,&d)==ESP_OK && !strcmp(d.project_name,"OpenSwitchPad") && !strncmp(d.version,"pishock-ota-",12))return p;return NULL;
+ if(p && esp_ota_get_partition_description(p,&d)==ESP_OK && !strcmp(d.project_name,"OpenSwitchPad") && !strncmp(d.version,"pishock-ota-",12)){return p;}
+ return NULL;
 }
 static esp_err_t status_get(httpd_req_t *r){
  char b[240];snprintf(b,sizeof b,"{\"connected\":%s,\"ready\":%s,\"busy\":%s,\"mtu\":%u,\"control\":%u,\"notify\":%u,\"rollback\":%s}",conn!=NONE?"true":"false",ready?"true":"false",busy||scanning||connecting?"true":"false",mtu,control,notify,previous()?"true":"false");
@@ -150,7 +154,8 @@ static int receive(httpd_req_t *r,char *b,size_t cap){if(r->content_len>=cap)ret
 static int hexval(char c){if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;if(c>='A'&&c<='F')return c-'A'+10;return -1;}
 static int hexparse(const char *p,uint8_t *b,size_t max){int hi=-1;size_t n=0;for(;*p;p++){if(*p==' '||*p=='-'||*p=='\n'||*p=='\r')continue;int x=hexval(*p);if(x<0)return -1;if(hi<0)hi=x;else{if(n>=max)return -1;b[n++]=hi*16+x;hi=-1;}}return hi<0?(int)n:-1;}
 static esp_err_t action(httpd_req_t *r){
- if(!marker(r))return fail(r,"Missing management header");char b[540];if(receive(r,b,sizeof b)<0)return fail(r,"Invalid body");int rc=0;
+ if(!marker(r)){return fail(r,"Missing management header");}
+ char b[540];if(receive(r,b,sizeof b)<0)return fail(r,"Invalid body");int rc=0;
  if(!strcmp(b,"connect")){auto_connect=true;if(conn==NONE && !scanning && !connecting)rc=start_scan();}
  else if(!strcmp(b,"disconnect")){auto_connect=false;if(conn!=NONE)rc=ble_gap_terminate(conn,0x13);else if(scanning){connecting=false;rc=ble_gap_disc_cancel();scanning=false;}else if(connecting){rc=ble_gap_conn_cancel();connecting=false;}}
  else if(!strcmp(b,"clear")){xSemaphoreTake(lock,portMAX_DELAY);used=0;history[0]=0;xSemaphoreGive(lock);}
@@ -167,7 +172,8 @@ static esp_err_t action(httpd_req_t *r){
 }
 static void restart_task(void *p){vTaskDelay(pdMS_TO_TICKS(800));esp_restart();}
 static esp_err_t rollback(httpd_req_t *r){
- if(!marker(r))return fail(r,"Missing management header");const esp_partition_t *p=previous();if(!p)return fail(r,"No compatible previous image");
+ if(!marker(r)){return fail(r,"Missing management header");}
+ const esp_partition_t *p=previous();if(!p)return fail(r,"No compatible previous image");
  esp_err_t e=esp_ota_set_boot_partition(p);if(e!=ESP_OK)return fail(r,esp_err_to_name(e));httpd_resp_sendstr(r,"Rebooting to previous firmware");xTaskCreate(restart_task,"restart",2048,NULL,5,NULL);return ESP_OK;
 }
 void app_main(void){
