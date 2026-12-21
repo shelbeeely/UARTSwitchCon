@@ -45,6 +45,13 @@ static unsigned nd, probe_index, probe_phase;
 static volatile bool test_active, test_stop;
 static volatile int test_ack;
 static unsigned test_count, test_base, test_endian;
+static volatile bool count_mode, count_wait;
+static volatile unsigned count_index, count_confirmed, count_prefix, count_misses, count_attempted;
+static volatile unsigned count_answer, count_ticket; /* 0 wait, 1 new, 2 none, 3 repeat, 4 global */
+static unsigned count_delay; /* 0 guided; otherwise auto dwell ms */
+static volatile bool count_gap;
+static volatile uint16_t ota_cmd, ota_rsp;
+static volatile bool ota_info_pending;
 static volatile unsigned hci_dropped;
 static QueueHandle_t hci_queue;
 static volatile bool synced, scanning, connecting, busy;
@@ -132,6 +139,8 @@ static int chr_cb(uint16_t c,const struct ble_gatt_error *e,const struct ble_gat
  if(c!=conn)return 0;
  if(e->status==0 && ch){char u[BLE_UUID_STR_LEN];ble_uuid_to_str(&ch->uuid.u,u);logf_("CHAR %s decl=%04X value=%04X props=%02X",u,ch->def_handle,ch->val_handle,ch->properties);
  if(nc<MAX_CHR){chrs[nc].chr=*ch;chrs[nc].svc=si;chrs[nc++].cccd=0;}
+ if(!strcmp(u,"5833ff02-9b8b-5191-6142-22a4536ef123")&&(ch->properties&8))ota_cmd=ch->val_handle;
+ if(!strcmp(u,"5833ff03-9b8b-5191-6142-22a4536ef123")&&(ch->properties&16))ota_rsp=ch->val_handle;
  if(ch->uuid.u.type==BLE_UUID_TYPE_16){uint16_t v=ch->uuid.u16.value;if(v==0xfff3)control=ch->val_handle;if(v==0xfff4)notify=ch->val_handle;}
  return 0;}
  if(e->status!=BLE_HS_EDONE)logf_("Char discovery error %d",e->status);
@@ -212,6 +221,51 @@ static void pixel_task(void *arg){
  logf_("PIXEL_TEST %s; visual verification required",test_stop||conn!=current?"stopped":"sequence sent (not proof of addressing)");
  test_active=busy=false;vTaskDelete(NULL);
 }
+static bool count_write(uint16_t current,const uint8_t *pkt,unsigned len){
+ test_ack=-1;logbytes("COUNT_TX",control,pkt,len);
+ int rc=ble_gattc_write_flat(current,control,pkt,len,test_write_cb,NULL);
+ for(unsigned t=0;!rc&&test_ack==-1&&t<60&&conn==current;t++)vTaskDelay(pdMS_TO_TICKS(50));
+ if(rc||test_ack!=0){logf_("COUNT write failed rc=%d ack=%d",rc,test_ack);return false;}
+ return conn==current;
+}
+static void count_task(void *arg){
+ uint16_t current=conn;unsigned i=0,repeat=0;
+ const char *why="stopped";
+ uint8_t dim[]={0xbc,8,1,20,0x55};
+ logf_("COUNT start base=%u endian=%s max=%u dwell=%u; hypothetical index only",test_base,test_endian?"LE":"BE",test_count,count_delay);
+ if(!count_write(current,dim,sizeof dim)){why="brightness write failed";goto done;}
+ while(i<test_count&&!test_stop&&conn==current){
+  unsigned ix=i+test_base,hue=((i+repeat)%2)?120:0;
+  uint8_t pkt[]={0xbc,4,6,hue>>8,hue&255,3,0xe8,test_endian?ix&255:ix>>8,test_endian?ix>>8:ix&255,0x55};
+  count_index=ix;count_answer=0;
+  logf_("COUNT probe index=%u hue=%u attempt=%u",ix,hue,repeat+1);
+  if(!count_write(current,pkt,sizeof pkt)){why="write failed";break;}
+  if(test_stop||conn!=current)break;
+  if(!repeat)count_attempted=i+1;
+  if(count_delay){
+   for(unsigned t=0;t<count_delay/50&&!test_stop&&conn==current;t++)vTaskDelay(pdMS_TO_TICKS(50));
+   if(!test_stop)i++;
+   continue;
+  }
+  count_ticket++;count_wait=true;
+  for(unsigned t=0;t<2400&&!count_answer&&!test_stop&&conn==current;t++)vTaskDelay(pdMS_TO_TICKS(50));
+  count_wait=false;
+  if(test_stop||conn!=current)break;
+  unsigned answer=count_answer;
+  if(!answer){why="observation timed out";break;}
+  logf_("COUNT observation index=%u result=%s",ix,answer==1?"new physical pixel":answer==2?"no new pixel":answer==3?"repeat": "whole strip or repeated pixel");
+  if(answer==4){why="not independent addressing";break;}
+  if(answer==3){repeat++;continue;}
+  if(answer==1){count_confirmed++;if(!count_gap&&count_misses==0)count_prefix++;else count_gap=true;count_misses=0;}
+  else{count_misses++;if(count_misses>=3){why="three consecutive misses";break;}}
+  i++;repeat=0;
+ }
+ if(i>=test_count)why="probe limit reached";
+ done:
+ count_wait=false;
+ logf_("COUNT end reason=%s attempted=%u distinct-confirmed=%u contiguous-prefix=%u consecutive-misses=%u gap=%u mode=%s; physical count requires visual verification",why,count_attempted,count_confirmed,count_prefix,count_misses,count_gap,count_delay?"auto-unverified":"guided");
+ count_mode=false;test_active=busy=false;vTaskDelete(NULL);
+}
 static void fingerprint(void){
  uint8_t ver=0;uint16_t m=0,s=0;
  if(!ble_gap_read_rem_ver_info){logf_("Remote-version API not exported by SDK");return;}
@@ -239,12 +293,23 @@ static int gap(struct ble_gap_event *e,void *arg){
  case BLE_GAP_EVENT_CONNECT:
   connecting=false;scanning=false;
   if(e->connect.status){logf_("Connection failed %d",e->connect.status);break;}
-  conn=e->connect.conn_handle;if(!auto_connect){ble_gap_terminate(conn,0x13);break;}ns=nc=nd=0;control=notify=0;mtu=23;ready=false;fingerprinted=false;busy=true;logf_("Connected handle=%u",conn);struct ble_gap_conn_desc d;if(!ble_gap_conn_find(conn,&d))logf_("LINK interval_units=%u latency=%u timeout_units=%u encrypted=%u bonded=%u",d.conn_itvl,d.conn_latency,d.supervision_timeout,d.sec_state.encrypted,d.sec_state.bonded);
+  conn=e->connect.conn_handle;if(!auto_connect){ble_gap_terminate(conn,0x13);break;}ns=nc=nd=0;control=notify=ota_cmd=ota_rsp=0;ota_info_pending=false;mtu=23;ready=false;fingerprinted=false;busy=true;logf_("Connected handle=%u",conn);struct ble_gap_conn_desc d;if(!ble_gap_conn_find(conn,&d))logf_("LINK interval_units=%u latency=%u timeout_units=%u encrypted=%u bonded=%u",d.conn_itvl,d.conn_latency,d.supervision_timeout,d.sec_state.encrypted,d.sec_state.bonded);
   if(ble_gattc_exchange_mtu(conn,initial_mtu_cb,NULL))discover_services();
   break;
- case BLE_GAP_EVENT_DISCONNECT:logf_("Disconnected reason=%d",e->disconnect.reason);conn=NONE;test_stop=true;ready=busy=connecting=scanning=false;break;
+ case BLE_GAP_EVENT_DISCONNECT:logf_("Disconnected reason=%d",e->disconnect.reason);conn=NONE;ota_info_pending=false;test_stop=true;ready=busy=connecting=scanning=false;break;
  case BLE_GAP_EVENT_MTU:mtu=e->mtu.value;logf_("MTU=%u",mtu);break;
- case BLE_GAP_EVENT_NOTIFY_RX:mbuflog("NOTIFY",e->notify_rx.attr_handle,e->notify_rx.om);break;
+ case BLE_GAP_EVENT_NOTIFY_RX:
+  mbuflog("NOTIFY",e->notify_rx.attr_handle,e->notify_rx.om);
+  if(ota_info_pending&&e->notify_rx.attr_handle==ota_rsp){
+   ota_info_pending=false;uint8_t b[20]={0};unsigned n=OS_MBUF_PKTLEN(e->notify_rx.om);
+   if(n>=1&&n<=sizeof b&&!os_mbuf_copydata(e->notify_rx.om,0,n,b)){
+    if(b[0]==0&&n>=8){
+     char version[14]={0};unsigned k=n-7;if(k>13)k=13;
+     for(unsigned j=0;j<k&&b[7+j];j++){uint8_t v=b[7+j];version[j]=(v>=32&&v<127)?v:'?';}
+     logf_("OTA_INFO status=0 addr-bytes=%02X:%02X:%02X:%02X:%02X:%02X boot-version=%s",b[1],b[2],b[3],b[4],b[5],b[6],version);
+    }else logf_("OTA_INFO response status=%u len=%u (raw above)",b[0],n);
+   }
+  }break;
  default:logf_("GAP event=%d",e->type);break;
  }return 0;
 }
@@ -282,7 +347,7 @@ static const esp_partition_t *previous(void){
  return NULL;
 }
 static esp_err_t status_get(httpd_req_t *r){
- char b[384];snprintf(b,sizeof b,"{\"connected\":%s,\"ready\":%s,\"busy\":%s,\"mtu\":%u,\"control\":%u,\"notify\":%u,\"rollback\":%s,\"testing\":%s,\"heap\":%u}",conn!=NONE?"true":"false",ready?"true":"false",busy||scanning||connecting?"true":"false",mtu,control,notify,previous()?"true":"false",test_active?"true":"false",(unsigned)esp_get_free_heap_size());
+ char b[768];snprintf(b,sizeof b,"{\"connected\":%s,\"ready\":%s,\"busy\":%s,\"mtu\":%u,\"control\":%u,\"notify\":%u,\"rollback\":%s,\"testing\":%s,\"heap\":%u,\"counting\":%s,\"countWait\":%s,\"countIndex\":%u,\"countTicket\":%u,\"countConfirmed\":%u,\"countPrefix\":%u,\"countMisses\":%u,\"countAttempted\":%u,\"countGap\":%s,\"otaInfo\":%s}",conn!=NONE?"true":"false",ready?"true":"false",busy||scanning||connecting?"true":"false",mtu,control,notify,previous()?"true":"false",test_active?"true":"false",(unsigned)esp_get_free_heap_size(),count_mode?"true":"false",count_wait?"true":"false",count_index,count_ticket,count_confirmed,count_prefix,count_misses,count_attempted,count_gap?"true":"false",ota_cmd&&ota_rsp?"true":"false");
  httpd_resp_set_type(r,"application/json");return httpd_resp_sendstr(r,b);
 }
 static bool marker(httpd_req_t *r){char v[8];return httpd_req_get_hdr_value_str(r,"X-MRLab",v,sizeof v)==ESP_OK && !strcmp(v,"1");}
@@ -296,10 +361,27 @@ static esp_err_t action(httpd_req_t *r){
  else if(!strcmp(b,"disconnect")){auto_connect=false;if(conn!=NONE)rc=ble_gap_terminate(conn,0x13);else if(scanning){connecting=false;rc=ble_gap_disc_cancel();scanning=false;}else if(connecting){rc=ble_gap_conn_cancel();connecting=false;}}
  else if(!strcmp(b,"clear")){xSemaphoreTake(lock,portMAX_DELAY);oldest=total;startup_used=0;startup[0]=0;xSemaphoreGive(lock);}
  else if(!strcmp(b,"stoptest")){test_stop=true;logf_("PIXEL_TEST stop requested");}
+ else if(!strncmp(b,"countanswer ",12)){
+  unsigned ticket,a;char extra;
+  if(sscanf(b+12,"%u %u %c",&ticket,&a,&extra)!=2||a<1||a>4||!count_mode||!count_wait||count_answer||ticket!=count_ticket)return fail(r,"Wait for the current pixel");
+  count_answer=a;
+ }
  else if(!strncmp(b,"observe ",8)){logf_("USER_OBSERVATION %.240s",b+8);}
  else {
  if(conn==NONE||!ready||busy)return fail(r,"Connect and wait for discovery");
- if(!strncmp(b,"pixel ",6)){
+ if(!strncmp(b,"count ",6)){
+  unsigned n,base,endian,delay;char extra;
+  if(sscanf(b+6,"%u %u %u %u %c",&n,&base,&endian,&delay,&extra)!=4||n<2||n>240||base>1||endian>1||(delay&&(delay<500||delay>5000||delay%50))||!control)return fail(r,"Invalid counter configuration");
+  test_count=n;test_base=base;test_endian=endian;count_delay=delay;
+  count_index=base;count_confirmed=count_prefix=count_misses=count_attempted=count_answer=0;
+  count_gap=count_wait=test_stop=false;count_mode=test_active=busy=true;
+  if(xTaskCreate(count_task,"count",4096,NULL,4,NULL)!=pdPASS){count_mode=test_active=busy=false;return fail(r,"Not enough heap");}
+ }else if(!strcmp(b,"otainfo")){
+  if(!ota_cmd||!ota_rsp)return fail(r,"PhyPlus OTA application profile not discovered");
+  uint8_t info=2;ota_info_pending=true;busy=true;logbytes("OTA_INFO_TX",ota_cmd,&info,1);
+  rc=ble_gattc_write_flat(conn,ota_cmd,&info,1,write_cb,NULL);
+  if(rc)ota_info_pending=false;
+ }else if(!strncmp(b,"pixel ",6)){
   unsigned n,base,endian;char extra;
   if(sscanf(b+6,"%u %u %u %c",&n,&base,&endian,&extra)!=3||n<2||n>120||base>1||endian>1||!control)return fail(r,"Invalid test configuration");
   test_count=n;test_base=base;test_endian=endian;test_stop=false;busy=test_active=true;
@@ -332,7 +414,7 @@ void app_main(void){
  httpd_uri_t routes[]={{.uri="/",.method=HTTP_GET,.handler=index_get},{.uri="/logs",.method=HTTP_GET,.handler=logs_get},{.uri="/boot",.method=HTTP_GET,.handler=boot_get},{.uri="/status",.method=HTTP_GET,.handler=status_get},{.uri="/action",.method=HTTP_POST,.handler=action},{.uri="/rollback",.method=HTTP_POST,.handler=rollback}};
  for(unsigned i=0;i<sizeof routes/sizeof routes[0];i++)ESP_ERROR_CHECK(httpd_register_uri_handler(server,&routes[i]));
  const esp_partition_t *run=esp_ota_get_running_partition();esp_ota_img_states_t state;if(esp_ota_get_state_partition(run,&state)==ESP_OK && state==ESP_OTA_IMG_PENDING_VERIFY)esp_ota_mark_app_valid_cancel_rollback();
- logf_("MRStar Lab v0.2 started, previous slot %s; HCI queue=%s; free heap=%u",previous()?"available":"not available",hci_queue?"enabled":"unavailable",(unsigned)esp_get_free_heap_size());
+ logf_("MRStar Lab v0.3 started, previous slot %s; HCI queue=%s; free heap=%u",previous()?"available":"not available",hci_queue?"enabled":"unavailable",(unsigned)esp_get_free_heap_size());
  int rc=nimble_port_init();if(rc){logf_("NimBLE init failed %d; rollback still available",rc);return;}
  ble_hs_cfg.sync_cb=sync_cb;ble_att_set_preferred_mtu(247);nimble_port_freertos_init(host_task);xTaskCreate(reconnect_task,"reconnect",3072,NULL,4,NULL);
 }
