@@ -14,6 +14,22 @@ jobs:
           python -c 'from pathlib import Path; p=Path("build/OpenSwitchPad.bin"); assert p.stat().st_size <= 0x1c0000; print(p.stat().st_size)'
           cp build/OpenSwitchPad.bin MRStarLab-OTA.bin
           sha256sum MRStarLab-OTA.bin > SHA256SUMS
+      - name: Package matching USB recovery files
+        shell: bash
+        run: |
+          mkdir -p recovery
+          cp build/bootloader/bootloader.bin recovery/bootloader.bin
+          cp build/partition_table/partition-table.bin recovery/PartitionScheme.bin
+          cp build/ota_data_initial.bin recovery/OTA1.bin
+          cp MRStarLab-OTA.bin recovery/MRStarLab-OTA.bin
+          cp build/flasher_args.json recovery/flasher_args.json
+          python -c 'import json; a=json.load(open("build/flasher_args.json"))["flash_files"]; assert set(int(k,0) for k in a)=={0x1000,0x10000,0x18000,0x20000}, a; print(a)'
+          printf '%s\n' 'ESP32-WROOM-32 / 4MB' '0x1000 bootloader.bin' '0x10000 PartitionScheme.bin' '0x18000 OTA1.bin' '0x20000 MRStarLab-OTA.bin' 'Do not flash MRStarLab-OTA.bin at 0x1000.' > recovery/FLASH-ADDRESSES.txt
+          (cd recovery && sha256sum *.bin > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MRStarLab-USB-Recovery
+          path: recovery/
       - uses: actions/upload-artifact@v4
         with:
           name: MRStarLab-OTA
