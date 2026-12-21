@@ -1,0 +1,22 @@
+name: MRStar Lab firmware
+on: [workflow_dispatch, push]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build OTA application
+        shell: bash
+        run: |
+          . /opt/esp/idf/export.sh
+          idf.py build
+          python -c 'from pathlib import Path; p=Path("build/OpenSwitchPad.bin"); assert p.stat().st_size <= 0x1c0000; print(p.stat().st_size)'
+          cp build/OpenSwitchPad.bin MRStarLab-OTA.bin
+          sha256sum MRStarLab-OTA.bin > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MRStarLab-OTA
+          path: |
+            MRStarLab-OTA.bin
+            SHA256SUMS

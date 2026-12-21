@@ -1,22 +1,26 @@
-# PadPatch for PiShock 2023
+# MRStar Lab — PadPatch-compatible ESP32 diagnostic prototype
 
-PadPatch bridges the original Steam Controller to a Nintendo Switch using
-PiShock 2023 hardware. It also supports browser and UART input.
+Target: original ESP32-WROOM-32 / PiShock 2023. This application replaces the running PadPatch application, not the LED bar firmware. No control of PiShock's shock/RF output is implemented. Disconnect any attached stimulation hardware before repurposing the board.
 
-The firmware targets the original ESP32 with Bluetooth Classic for the
-Switch link and BLE for the Steam Controller link. BLE-only chips such as
-the ESP32-C3 and ESP32-S3 cannot run this bridge. The installer and GPIO
-assignments are for PiShock 2023. Other classic ESP32 boards need a board
-port.
+## Build
 
-- [Install PiShock firmware](https://shelbeeely.github.io/UARTSwitchCon/)
-- [PiShock setup, pairing, recovery, and OTA updates](ESP32/README.md)
-- [Firmware architecture and hardware release checklist](ESP32/MAINTAINING.md)
-- [Local network API](API.md)
-- [USB serial controller protocol](Protocol.md)
-- [GTA cheat catalog](cheats/catalog.json)
+ESP-IDF v5.5.2, target esp32. Run `idf.py build` from this directory after activating the ESP-IDF environment. The project identity is intentionally OpenSwitchPad and version pishock-ota-mrlab-01 to satisfy PadPatch's current OTA metadata checks. Partition layout matches PadPatch exactly. **Only upload build/OpenSwitchPad.bin**, not a merged flash image or bootloader. Known slot maximum is 0x1c0000 (1,835,008 bytes). Keep a copy of the currently installed PadPatch app and USB recovery installer before installing. Do not erase NVS.
 
-Based on [UARTSwitchCon](https://github.com/nullstalgia/UARTSwitchCon),
-[Nathan Reeves' BlueCubeMod](https://github.com/NathanReeves/BlueCubeMod),
-and [wchill's SwitchInputEmulator](https://github.com/wchill/SwitchInputEmulator).
-Thanks to [mizuyoukan-ao](https://github.com/mizuyoukan-ao) for Switch firmware v12 support.
+## Install and access
+
+PadPatch Device → Updates → Firmware updates → choose app-only binary. Reboot, join Wi-Fi AP MRStar-Lab (password MRStarLab2026) and open http://192.168.4.1. The new firmware intentionally uses an AP only and RAM Wi-Fi storage; it does not replace your saved PadPatch Wi-Fi credentials. Use on a trusted local network. Don't upload a second ESP32 image over the old slot if you want to retain rollback. The original PadPatch disabled automatic rollback, so if the new UI fails to come up, use the existing USB recovery process.
+
+## Workflow
+
+1. Force stop official MR Star app and disconnect other BLE clients. Turn on LED bar. The board automatically scans and connects to the fixed target. Find & connect resumes automatic reconnect after a manual Disconnect.
+2. Wait for full GATT discovery. Tap Identify chipset, then repeat after a few seconds if unavailable. The NimBLE remote version API depends on SDK support; this prototype does not inject raw HCI commands.
+3. Subscribe via FFF4 value handle shown in the discovery log. You may also subscribe to the OTA notification characteristic and read readable standard attributes; no LED OTA commands are sent.
+4. Test known color and audio commands. Use packet editor only with deliberately selected lighting frames. It enforces BC/opcode/length/payload/55 and ATT MTU; unknown valid frames may still have undesirable effects. Begin with low brightness using the original app before testing. No automatic fuzzing or firmware writes to the bar.
+5. Export the capture and share it. Compare behavior with actual visual output — successful GATT writes do not establish pixel addressing.
+6. Restore previous firmware from the UI. This selects the compatible inactive app slot, then reboots. If unavailable, USB recovery is required.
+
+## Limitations
+
+Source prototype: firmware must be compiled and hardware validated. No proven pixel-addressing opcode, firmware dump, or safe LED OTA method yet. The color picker sends hue/saturation only (not HSV brightness). Native audio effects are stock controller presets, not custom FFT. GATT discovery is bounded to 16 services and 48 characteristics, sufficient for the observed device. Target address is fixed to FF:24:03:18:43:CB, with address type learned from advertisements. No internet required or cloud requests. Logs are RAM-only, bounded; download before reboot. Restore does not erase NVS.
+
+The original ESP32 app identity is retained solely for compatibility with the user's own existing updater. It does not implement the PadPatch controller function while running.
