@@ -38,3 +38,9 @@ Pixel test varies the two bytes always zero in the stock 04 color packet as a **
 - No LED flash erase, mode-switch, authentication attempts, or firmware writes are performed. This is not a firmware backup mechanism.
 - Custom target firmware plan: establish exact SoC, OTA boot version, flash bank layout, application load address, hardware LED pin and pixel type/order; obtain a stock image and recovery path; compile a minimal target-specific boot-compatible application with OTA retained; then test low-brightness pixel output. Never send ESP32 binaries to the PhyPlus LED bar. The official PHY62XX SDK 3.x supports PHY6222/PHY6252; 2.x supports PHY6212. A single-bank device may lose the old application when updated.
 - Sources: https://en.phyplusinc.com/support/5.html ; https://en.phyplusinc.com/support/6.html ; https://github.com/sullivan986/phy6252-SDK/tree/main/components/profiles/ota_app ; https://github.com/pvvx/PHY62x2 .
+
+
+## v0.4 TV and game sync
+The ESP32 now bridges stock color/brightness commands to local PC and Hyperion
+companions. See [setup guide](companions/README.md). No target firmware changes.
+Diagnostic features remain available when sync is disabled.

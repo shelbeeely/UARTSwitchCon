@@ -21,6 +21,10 @@
 #include "freertos/queue.h"
 #include "inttypes.h"
 #include "nvs_flash.h"
+#include "nvs.h"
+#include "esp_random.h"
+#include "lwip/sockets.h"
+#include "lwip/inet.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
@@ -68,6 +72,51 @@ static volatile bool ready, fingerprinted;
 extern const char index_html_start[] asm("_binary_index_html_start");
 extern int ble_gap_read_rem_ver_info(uint16_t,uint8_t*,uint16_t*,uint16_t*) __attribute__((weak));
 
+/* Local-only lighting bridge; never sends LED firmware commands. */
+static SemaphoreHandle_t sync_lock;
+static esp_netif_t *sta_netif;
+static char sync_token[33], sta_ssid[33];
+static volatile bool sta_configured, sta_online, sync_enabled;
+static uint8_t ambient_rgb[3];
+static int64_t ambient_at, wanted_at;
+static unsigned wanted_level;
+static volatile unsigned sync_frames, sync_errors;
+static volatile bool sync_invalidate;
+static int64_t now_ms(void){return esp_timer_get_time()/1000;}
+static bool ap_request(httpd_req_t *r){
+ struct sockaddr_storage address={0};socklen_t n=sizeof address;
+ if(getsockname(httpd_req_to_sockfd(r),(struct sockaddr*)&address,&n)!=0)return false;
+ if(address.ss_family==AF_INET)return ((struct sockaddr_in*)&address)->sin_addr.s_addr==inet_addr("192.168.4.1");
+ #if LWIP_IPV6
+ if(address.ss_family==AF_INET6){const struct in6_addr *a=&((struct sockaddr_in6*)&address)->sin6_addr;const uint8_t expected[16]={0,0,0,0,0,0,0,0,0,0,255,255,192,168,4,1};return !memcmp(a,expected,16);}
+ #endif
+ return false;
+}
+static esp_err_t denied(httpd_req_t *r){return httpd_resp_send_err(r,HTTPD_403_FORBIDDEN,"Connect to MRStar-Lab for management");}
+static void wifi_event(void *arg,esp_event_base_t base,int32_t id,void *data){
+ if(base==IP_EVENT&&id==IP_EVENT_STA_GOT_IP)sta_online=true;
+ if(base==WIFI_EVENT&&id==WIFI_EVENT_STA_DISCONNECTED)sta_online=false;
+}
+static void configure_station(const char *ssid,const char *password){
+ wifi_config_t cfg={0};memcpy(cfg.sta.ssid,ssid,strlen(ssid));memcpy(cfg.sta.password,password,strlen(password));
+ sta_online=false;esp_wifi_disconnect();esp_wifi_set_config(WIFI_IF_STA,&cfg);
+ snprintf(sta_ssid,sizeof sta_ssid,"%s",ssid);sta_configured=ssid[0]!=0;
+ if(sta_configured)esp_wifi_connect();
+}
+static void load_station(void){
+ nvs_handle_t n;char password[65]={0};size_t len=sizeof sync_token;
+ if(nvs_open("mrstarsync",NVS_READWRITE,&n)!=ESP_OK)return;
+ if(nvs_get_str(n,"token",sync_token,&len)!=ESP_OK||strlen(sync_token)!=32){
+  uint8_t r[16];esp_fill_random(r,sizeof r);
+  for(unsigned i=0;i<16;i++)snprintf(sync_token+i*2,3,"%02x",r[i]);
+  nvs_set_str(n,"token",sync_token);nvs_commit(n);
+ }
+ len=sizeof sta_ssid;
+ if(nvs_get_str(n,"ssid",sta_ssid,&len)==ESP_OK){len=sizeof password;if(nvs_get_str(n,"pass",password,&len)==ESP_OK&&sta_ssid[0]){
+  char ssid[33];memcpy(ssid,sta_ssid,sizeof ssid);configure_station(ssid,password);
+ }}
+ memset(password,0,sizeof password);nvs_close(n);
+}
 static void logf_(const char *fmt, ...){
  char msg[300]; va_list ap; va_start(ap,fmt); vsnprintf(msg,sizeof msg,fmt,ap); va_end(ap);
  xSemaphoreTake(lock,portMAX_DELAY);
@@ -266,6 +315,37 @@ static void count_task(void *arg){
  logf_("COUNT end reason=%s attempted=%u distinct-confirmed=%u contiguous-prefix=%u consecutive-misses=%u gap=%u mode=%s; physical count requires visual verification",why,count_attempted,count_confirmed,count_prefix,count_misses,count_gap,count_delay?"auto-unverified":"guided");
  count_mode=false;test_active=busy=false;vTaskDelete(NULL);
 }
+static void rgb_hs(const uint8_t rgb[3],unsigned *h,unsigned *sat,unsigned *level){
+ int r=rgb[0],g=rgb[1],b=rgb[2];int max=r>g?r:g;if(b>max)max=b;int min=r<g?r:g;if(b<min)min=b;int d=max-min, hue=0;
+ if(d){if(max==r)hue=60*(g-b)/d;else if(max==g)hue=120+60*(b-r)/d;else hue=240+60*(r-g)/d;if(hue<0)hue+=360;}
+ *h=(unsigned)hue;*sat=max?(unsigned)(1000*d/max):0;*level=(unsigned)(max*25/255);
+}
+static int sync_cb_write(uint16_t c,const struct ble_gatt_error *e,struct ble_gatt_attr *a,void *arg){
+ if(c==conn){if(e->status){sync_errors++;sync_invalidate=true;}else sync_frames++;busy=false;}return 0;
+}
+static void lighting_task(void *arg){
+ unsigned last_h=999,last_s=9999,last_v=999;bool was_enabled=false,last_was_color=false;uint16_t seen=NONE;
+ int64_t last_tx=0,last_wifi=0;
+ while(1){
+  int64_t t=now_ms();
+  if(sta_configured&&!sta_online&&t-last_wifi>6000){last_wifi=t;esp_wifi_connect();}
+  if(sync_invalidate||!sync_enabled||conn!=seen||!ready){sync_invalidate=false;last_h=999;last_s=9999;last_v=999;seen=conn;was_enabled=false;}
+  if(sync_enabled&&ready&&conn!=NONE&&control&&!busy&&!test_active&&t-last_tx>=180){
+   uint8_t rgb[3];unsigned w;int64_t at,wt;
+   xSemaphoreTake(sync_lock,portMAX_DELAY);memcpy(rgb,ambient_rgb,3);at=ambient_at;w=wanted_level;wt=wanted_at;xSemaphoreGive(sync_lock);
+   bool wanted=w&&t-wt<2500,valid=at&&t-at<3000;
+   if(wanted){bool red=(t/650)%2;rgb[0]=red?150:0;rgb[1]=0;rgb[2]=red?0:150;}
+   else if(!valid){rgb[0]=rgb[1]=rgb[2]=0;}
+   unsigned h,sat,v;rgb_hs(rgb,&h,&sat,&v);
+   uint8_t pkt[10]={0xbc,4,6,h>>8,h&255,sat>>8,sat&255,0,0,0x55};unsigned len=10;
+   if(!was_enabled||(last_v!=v&&(last_was_color||v==0||(h==last_h&&sat==last_s)))){uint8_t dim[]={0xbc,8,1,v,0x55};memcpy(pkt,dim,sizeof dim);len=5;}
+   else if(h==last_h&&sat==last_s){vTaskDelay(pdMS_TO_TICKS(40));continue;}
+   busy=true;int rc=ble_gattc_write_flat(conn,control,pkt,len,sync_cb_write,NULL);last_tx=t;
+   if(rc){busy=false;sync_errors++;}else {was_enabled=true;if(len==5){last_v=v;last_was_color=false;}else{last_h=h;last_s=sat;last_was_color=true;}}
+  }
+  vTaskDelay(pdMS_TO_TICKS(40));
+ }
+}
 static void fingerprint(void){
  uint8_t ver=0;uint16_t m=0,s=0;
  if(!ble_gap_read_rem_ver_info){logf_("Remote-version API not exported by SDK");return;}
@@ -327,8 +407,8 @@ static void reconnect_task(void *p){
 }
 static int mtu_cb(uint16_t c,const struct ble_gatt_error *e,uint16_t value,void *arg){if(!e->status)mtu=value;logf_("MTU result=%d value=%u",e->status,value);busy=false;return 0;}
 static esp_err_t fail(httpd_req_t *r,const char *s){return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,s);}
-static esp_err_t index_get(httpd_req_t *r){httpd_resp_set_type(r,"text/html");return httpd_resp_sendstr(r,index_html_start);}
-static esp_err_t logs_get(httpd_req_t *r){
+static esp_err_t index_get(httpd_req_t *r){if(!ap_request(r))return denied(r);httpd_resp_set_type(r,"text/html");return httpd_resp_sendstr(r,index_html_start);}
+static esp_err_t logs_get(httpd_req_t *r){if(!ap_request(r))return denied(r);
  char query[64],value[32];uint64_t requested=0;
  if(httpd_req_get_url_query_str(r,query,sizeof query)==ESP_OK && httpd_query_key_value(query,"from",value,sizeof value)==ESP_OK)requested=strtoull(value,NULL,10);
  char *copy=malloc(4096);if(!copy)return ESP_FAIL;
@@ -340,24 +420,33 @@ static esp_err_t logs_get(httpd_req_t *r){
  char v3[40];snprintf(v3,sizeof v,"%" PRIu64,end);httpd_resp_set_hdr(r,"X-Log-End",v3);
  httpd_resp_set_type(r,"text/plain");esp_err_t res=httpd_resp_send(r,copy,n);free(copy);return res;
 }
-static esp_err_t boot_get(httpd_req_t *r){char *copy=malloc(sizeof startup);if(!copy)return ESP_FAIL;xSemaphoreTake(lock,portMAX_DELAY);memcpy(copy,startup,startup_used+1);xSemaphoreGive(lock);httpd_resp_set_type(r,"text/plain");esp_err_t e=httpd_resp_sendstr(r,copy);free(copy);return e;}
+static esp_err_t boot_get(httpd_req_t *r){if(!ap_request(r))return denied(r);char *copy=malloc(sizeof startup);if(!copy)return ESP_FAIL;xSemaphoreTake(lock,portMAX_DELAY);memcpy(copy,startup,startup_used+1);xSemaphoreGive(lock);httpd_resp_set_type(r,"text/plain");esp_err_t e=httpd_resp_sendstr(r,copy);free(copy);return e;}
 static const esp_partition_t *previous(void){
  const esp_partition_t *p=esp_ota_get_next_update_partition(NULL);esp_app_desc_t d;
  if(p && esp_ota_get_partition_description(p,&d)==ESP_OK && !strcmp(d.project_name,"OpenSwitchPad") && !strncmp(d.version,"pishock-ota-",12)){return p;}
  return NULL;
 }
-static esp_err_t status_get(httpd_req_t *r){
+static esp_err_t status_get(httpd_req_t *r){if(!ap_request(r))return denied(r);
  char b[768];snprintf(b,sizeof b,"{\"connected\":%s,\"ready\":%s,\"busy\":%s,\"mtu\":%u,\"control\":%u,\"notify\":%u,\"rollback\":%s,\"testing\":%s,\"heap\":%u,\"counting\":%s,\"countWait\":%s,\"countIndex\":%u,\"countTicket\":%u,\"countConfirmed\":%u,\"countPrefix\":%u,\"countMisses\":%u,\"countAttempted\":%u,\"countGap\":%s,\"otaInfo\":%s}",conn!=NONE?"true":"false",ready?"true":"false",busy||scanning||connecting?"true":"false",mtu,control,notify,previous()?"true":"false",test_active?"true":"false",(unsigned)esp_get_free_heap_size(),count_mode?"true":"false",count_wait?"true":"false",count_index,count_ticket,count_confirmed,count_prefix,count_misses,count_attempted,count_gap?"true":"false",ota_cmd&&ota_rsp?"true":"false");
  httpd_resp_set_type(r,"application/json");return httpd_resp_sendstr(r,b);
 }
-static bool marker(httpd_req_t *r){char v[8];return httpd_req_get_hdr_value_str(r,"X-MRLab",v,sizeof v)==ESP_OK && !strcmp(v,"1");}
+static bool marker(httpd_req_t *r){char v[8];return ap_request(r)&&httpd_req_get_hdr_value_str(r,"X-MRLab",v,sizeof v)==ESP_OK && !strcmp(v,"1");}
 static int receive(httpd_req_t *r,char *b,size_t cap){if(r->content_len>=cap)return -1;int n=0;while(n<r->content_len){int k=httpd_req_recv(r,b+n,r->content_len-n);if(k<=0)return -1;n+=k;}b[n]=0;return n;}
 static int hexval(char c){if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;if(c>='A'&&c<='F')return c-'A'+10;return -1;}
 static int hexparse(const char *p,uint8_t *b,size_t max){int hi=-1;size_t n=0;for(;*p;p++){if(*p==' '||*p=='-'||*p=='\n'||*p=='\r')continue;int x=hexval(*p);if(x<0)return -1;if(hi<0)hi=x;else{if(n>=max)return -1;b[n++]=hi*16+x;hi=-1;}}return hi<0?(int)n:-1;}
 static esp_err_t action(httpd_req_t *r){
  if(!marker(r)){return fail(r,"Missing management header");}
  char b[540];if(receive(r,b,sizeof b)<0)return fail(r,"Invalid body");int rc=0;
- if(!strcmp(b,"connect")){auto_connect=true;if(conn==NONE && !scanning && !connecting)rc=start_scan();}
+ if(!strncmp(b,"wifi\n",5)){
+  char *ssid=b+5,*pass=strchr(ssid,'\n');if(!pass)return fail(r,"Invalid network");
+  *pass++=0;size_t sl=strlen(ssid),pl=strlen(pass);if(!sl||sl>32||pl>63||(pl&&pl<8))return fail(r,"Invalid Wi-Fi credentials");
+  nvs_handle_t nv;if(nvs_open("mrstarsync",NVS_READWRITE,&nv)!=ESP_OK)return fail(r,"NVS unavailable");
+  esp_err_t e=nvs_set_str(nv,"ssid",ssid);if(e==ESP_OK)e=nvs_set_str(nv,"pass",pass);if(e==ESP_OK)e=nvs_commit(nv);nvs_close(nv);
+  if(e!=ESP_OK)return fail(r,"Could not store network");
+  configure_station(ssid,pass);memset(pass,0,pl);return httpd_resp_sendstr(r,"Connecting; setup AP remains available");
+ }else if(!strcmp(b,"syncstart")){if(test_active)return fail(r,"Stop pixel test first");xSemaphoreTake(sync_lock,portMAX_DELAY);ambient_at=wanted_at=0;wanted_level=0;xSemaphoreGive(sync_lock);sync_enabled=true;}
+ else if(!strcmp(b,"syncstop")){sync_enabled=false;}
+ else if(!strcmp(b,"connect")){auto_connect=true;if(conn==NONE && !scanning && !connecting)rc=start_scan();}
  else if(!strcmp(b,"disconnect")){auto_connect=false;if(conn!=NONE)rc=ble_gap_terminate(conn,0x13);else if(scanning){connecting=false;rc=ble_gap_disc_cancel();scanning=false;}else if(connecting){rc=ble_gap_conn_cancel();connecting=false;}}
  else if(!strcmp(b,"clear")){xSemaphoreTake(lock,portMAX_DELAY);oldest=total;startup_used=0;startup[0]=0;xSemaphoreGive(lock);}
  else if(!strcmp(b,"stoptest")){test_stop=true;logf_("PIXEL_TEST stop requested");}
@@ -368,6 +457,7 @@ static esp_err_t action(httpd_req_t *r){
  }
  else if(!strncmp(b,"observe ",8)){logf_("USER_OBSERVATION %.240s",b+8);}
  else {
+ if(sync_enabled)return fail(r,"Stop lighting sync before manual BLE commands");
  if(conn==NONE||!ready||busy)return fail(r,"Connect and wait for discovery");
  if(!strncmp(b,"count ",6)){
   unsigned n,base,endian,delay;char extra;
@@ -395,6 +485,23 @@ static esp_err_t action(httpd_req_t *r){
  }
  if(rc){busy=false;logf_("Operation start error=%d",rc);return fail(r,"BLE rejected request; see log");}return httpd_resp_sendstr(r,"OK");
 }
+static esp_err_t sync_status(httpd_req_t *r){
+ if(!ap_request(r))return denied(r);
+ esp_netif_ip_info_t i={0};if(sta_online&&sta_netif)esp_netif_get_ip_info(sta_netif,&i);
+ char b[256];snprintf(b,sizeof b,"{\"enabled\":%s,\"online\":%s,\"ip\":\"" IPSTR "\",\"token\":\"%s\",\"writes\":%u,\"errors\":%u}",sync_enabled?"true":"false",sta_online?"true":"false",IP2STR(&i.ip),sync_token,sync_frames,sync_errors);
+ httpd_resp_set_type(r,"application/json");return httpd_resp_sendstr(r,b);
+}
+static esp_err_t sync_post(httpd_req_t *r){
+ char token[40];if(!sync_token[0]||httpd_req_get_hdr_value_str(r,"X-MRSync",token,sizeof token)!=ESP_OK||strcmp(token,sync_token))return httpd_resp_send_err(r,HTTPD_403_FORBIDDEN,"Invalid sync token");
+ if(!sync_enabled)return fail(r,"Enable sync in setup dashboard");
+ char b[80],extra;unsigned red,green,blue,w;int n=receive(r,b,sizeof b);if(n<0)return fail(r,"Invalid body");
+ if(sscanf(b,"rgb %u %u %u %c",&red,&green,&blue,&extra)==3&&red<256&&green<256&&blue<256){
+  xSemaphoreTake(sync_lock,portMAX_DELAY);ambient_rgb[0]=red;ambient_rgb[1]=green;ambient_rgb[2]=blue;ambient_at=now_ms();xSemaphoreGive(sync_lock);
+ }else if(sscanf(b,"wanted %u %c",&w,&extra)==1&&w<=5){
+  xSemaphoreTake(sync_lock,portMAX_DELAY);wanted_level=w;wanted_at=now_ms();xSemaphoreGive(sync_lock);
+ }else return fail(r,"Use rgb R G B or wanted 0..5");
+ return httpd_resp_sendstr(r,"queued");
+}
 static void restart_task(void *p){vTaskDelay(pdMS_TO_TICKS(800));esp_restart();}
 static esp_err_t rollback(httpd_req_t *r){
  if(!marker(r)){return fail(r,"Missing management header");}
@@ -402,19 +509,21 @@ static esp_err_t rollback(httpd_req_t *r){
  esp_err_t e=esp_ota_set_boot_partition(p);if(e!=ESP_OK)return fail(r,esp_err_to_name(e));httpd_resp_sendstr(r,"Rebooting to previous firmware");xTaskCreate(restart_task,"restart",2048,NULL,5,NULL);return ESP_OK;
 }
 void app_main(void){
- lock=xSemaphoreCreateMutex();if(!lock){return;}
+ lock=xSemaphoreCreateMutex();sync_lock=xSemaphoreCreateMutex();if(!lock||!sync_lock){return;}
  hci_queue=xQueueCreate(32,sizeof(hci_record));if(hci_queue)xTaskCreate(hci_task,"hci",3072,NULL,3,NULL);
  esp_err_t n=nvs_flash_init();if(n!=ESP_OK){logf_("NVS init failed; will not erase PadPatch data: %s",esp_err_to_name(n));return;}
- ESP_ERROR_CHECK(esp_netif_init());ESP_ERROR_CHECK(esp_event_loop_create_default());esp_netif_create_default_wifi_ap();
+ ESP_ERROR_CHECK(esp_netif_init());ESP_ERROR_CHECK(esp_event_loop_create_default());esp_netif_create_default_wifi_ap();sta_netif=esp_netif_create_default_wifi_sta();
+ ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT,ESP_EVENT_ANY_ID,wifi_event,NULL));ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT,IP_EVENT_STA_GOT_IP,wifi_event,NULL));
  wifi_init_config_t w=WIFI_INIT_CONFIG_DEFAULT();ESP_ERROR_CHECK(esp_wifi_init(&w));ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
  wifi_config_t ap={.ap={.ssid="MRStar-Lab",.password="MRStarLab2026",.channel=1,.max_connection=1,.authmode=WIFI_AUTH_WPA2_PSK}};
- ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP,&ap));ESP_ERROR_CHECK(esp_wifi_start());
- httpd_config_t h=HTTPD_DEFAULT_CONFIG();h.max_uri_handlers=8;h.stack_size=8192;httpd_handle_t server=NULL;
+ ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP,&ap));ESP_ERROR_CHECK(esp_wifi_start());load_station();
+ httpd_config_t h=HTTPD_DEFAULT_CONFIG();h.max_uri_handlers=10;h.stack_size=8192;httpd_handle_t server=NULL;
  ESP_ERROR_CHECK(httpd_start(&server,&h));
- httpd_uri_t routes[]={{.uri="/",.method=HTTP_GET,.handler=index_get},{.uri="/logs",.method=HTTP_GET,.handler=logs_get},{.uri="/boot",.method=HTTP_GET,.handler=boot_get},{.uri="/status",.method=HTTP_GET,.handler=status_get},{.uri="/action",.method=HTTP_POST,.handler=action},{.uri="/rollback",.method=HTTP_POST,.handler=rollback}};
+ httpd_uri_t routes[]={{.uri="/",.method=HTTP_GET,.handler=index_get},{.uri="/logs",.method=HTTP_GET,.handler=logs_get},{.uri="/boot",.method=HTTP_GET,.handler=boot_get},{.uri="/status",.method=HTTP_GET,.handler=status_get},{.uri="/action",.method=HTTP_POST,.handler=action},{.uri="/rollback",.method=HTTP_POST,.handler=rollback},{.uri="/sync-status",.method=HTTP_GET,.handler=sync_status},{.uri="/sync",.method=HTTP_POST,.handler=sync_post}};
  for(unsigned i=0;i<sizeof routes/sizeof routes[0];i++)ESP_ERROR_CHECK(httpd_register_uri_handler(server,&routes[i]));
  const esp_partition_t *run=esp_ota_get_running_partition();esp_ota_img_states_t state;if(esp_ota_get_state_partition(run,&state)==ESP_OK && state==ESP_OTA_IMG_PENDING_VERIFY)esp_ota_mark_app_valid_cancel_rollback();
- logf_("MRStar Lab v0.3 started, previous slot %s; HCI queue=%s; free heap=%u",previous()?"available":"not available",hci_queue?"enabled":"unavailable",(unsigned)esp_get_free_heap_size());
+ logf_("MRStar Sync v0.4 started, previous slot %s; HCI queue=%s; free heap=%u",previous()?"available":"not available",hci_queue?"enabled":"unavailable",(unsigned)esp_get_free_heap_size());
  int rc=nimble_port_init();if(rc){logf_("NimBLE init failed %d; rollback still available",rc);return;}
- ble_hs_cfg.sync_cb=sync_cb;ble_att_set_preferred_mtu(247);nimble_port_freertos_init(host_task);xTaskCreate(reconnect_task,"reconnect",3072,NULL,4,NULL);
+ ble_hs_cfg.sync_cb=sync_cb;ble_att_set_preferred_mtu(247);nimble_port_freertos_init(host_task);xTaskCreate(reconnect_task,"reconnect",3072,NULL,4,NULL);xTaskCreate(lighting_task,"lighting",3072,NULL,4,NULL);
 }
+
