@@ -44,3 +44,9 @@ Pixel test varies the two bytes always zero in the stock 04 color packet as a **
 The ESP32 now bridges stock color/brightness commands to local PC and Hyperion
 companions. See [setup guide](companions/README.md). No target firmware changes.
 Diagnostic features remain available when sync is disabled.
+
+## Windows lightbar output and camera dashboard
+The companion now exposes a virtual DS4 to compatible PC games, mirrors real
+lightbar output, and adds a browser camera TV-sync dashboard with source
+selection. Uses the existing v0.4 LAN API; no new ESP32 image is needed.
+See [companion setup](companions/README.md).
